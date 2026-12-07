@@ -1,3 +1,5 @@
+import { setupWorkspace } from "./workspace-ui.js";
+
 const byId = (id) => document.getElementById(id);
 const panel = byId("conversation");
 const list = byId("chat-list");
@@ -20,6 +22,11 @@ let selectedGguf = null;
 let importing = false;
 let importStage = null;
 let cancelRequested = false;
+let attachedFile = null;
+const workspaceUi = setupWorkspace((file) => {
+  attachedFile = file;
+  updateControls();
+}, updateControls);
 
 function showNotice(message = "", error = false) {
   notice.textContent = message || modelNotice;
@@ -35,7 +42,7 @@ function updateControls() {
   byId("refresh-models").disabled = loadingLibrary || importing;
   byId("new-chat").disabled = unavailable;
   byId("send").hidden = generating;
-  byId("send").disabled = unavailable || loadingModels || !model.value || !prompt.value.trim();
+  byId("send").disabled = unavailable || loadingModels || workspaceUi?.isOperating() || !model.value || !prompt.value.trim();
   byId("stop").hidden = !generating;
   byId("stop").disabled = generation?.signal.aborted ?? false;
   for (const button of list.querySelectorAll("button")) button.disabled = unavailable;
@@ -46,6 +53,7 @@ function updateControls() {
   byId("start-import").disabled = working || choosingFile || !selectedGguf || !byId("import-name").value.trim();
   byId("cancel-import").hidden = !importing;
   byId("cancel-import").disabled = importStage === "create" || cancelRequested;
+  workspaceUi?.setBusy(unavailable);
 }
 
 async function request(path, options) {
@@ -83,7 +91,7 @@ function renderHistory() {
   updateControls();
 }
 
-function renderMessage(role, content, status) {
+function renderMessage(role, content, status, attachment) {
   const item = document.createElement("li");
   item.className = role === "user" ? "turn user" : "turn";
   const author = document.createElement("strong");
@@ -91,6 +99,16 @@ function renderMessage(role, content, status) {
   const text = document.createElement("p");
   text.textContent = content;
   item.append(author, text);
+  if (attachment) {
+    const snapshot = document.createElement("details");
+    snapshot.className = "attachment-snapshot";
+    const label = document.createElement("summary");
+    label.textContent = attachment.path;
+    const fileText = document.createElement("pre");
+    fileText.textContent = attachment.text;
+    snapshot.append(label, fileText);
+    item.append(snapshot);
+  }
   const label = { pending: "Генерация", interrupted: "Прервано", error: "Ошибка генерации" }[status];
   if (label) {
     const state = document.createElement("small");
@@ -107,7 +125,7 @@ function showChat(chat) {
   byId("chat-title").textContent = chat?.title ?? "Новый чат";
   messages.replaceChildren();
   byId("welcome").hidden = Boolean(chat?.messages.length);
-  for (const message of chat?.messages ?? []) renderMessage(message.role, message.content, message.status);
+  for (const message of chat?.messages ?? []) renderMessage(message.role, message.content, message.status, message.attachment);
   panel.scrollTop = panel.scrollHeight;
   for (const button of list.querySelectorAll("button")) button.removeAttribute("aria-current");
 }
@@ -135,7 +153,9 @@ async function openChat(id) {
   loadingChat = true;
   updateControls();
   try {
-    showChat(await fetchChat(id));
+    const chat = await fetchChat(id);
+    if (id !== selected) workspaceUi?.clear();
+    showChat(chat);
     showNotice();
   } catch (error) {
     showNotice(error.message, true);
@@ -359,6 +379,7 @@ if (nativeModels) {
 }
 
 byId("new-chat").addEventListener("click", () => {
+  workspaceUi?.clear();
   showChat(null);
   renderHistory();
   showNotice();
@@ -379,8 +400,9 @@ byId("stop").addEventListener("click", () => {
 byId("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const content = prompt.value.trim();
-  if (!content || !model.value || generation || loadingChat || loadingModels) return;
+  if (!content || !model.value || generation || loadingChat || loadingModels || workspaceUi?.isOperating()) return;
   const engineModel = model.value;
+  const attachment = attachedFile;
   const controller = new AbortController();
   generation = controller;
   updateControls();
@@ -390,16 +412,19 @@ byId("composer").addEventListener("submit", async (event) => {
   let result = "";
   let failed = false;
   try {
+    if (attachment) await workspaceUi.validate(attachment);
     if (!selected) {
       const created = await request("/api/chats", post({}));
       showChat((await created.json()).chat);
     }
     controller.signal.throwIfAborted();
+    if (attachment && attachedFile !== attachment) throw new Error("Выберите файл для вложения снова.");
     const response = await request("/api/chats/" + encodeURIComponent(selected) + "/generate",
-      post({ model: engineModel, content }, controller.signal));
+      post({ model: engineModel, content, attachment: attachment || undefined }, controller.signal));
     submitted = true;
     if (prompt.value.trim() === content) prompt.value = "";
-    renderMessage("user", content);
+    workspaceUi?.clear();
+    renderMessage("user", content, undefined, attachment);
     const output = renderMessage("assistant", "");
     panel.scrollTop = panel.scrollHeight;
     await readStream(response, (delta) => {

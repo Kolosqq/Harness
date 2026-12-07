@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -11,10 +11,14 @@ const host = '127.0.0.1';
 const executable = resolve(process.argv[2] ?? 'dist/win-unpacked/Harness.exe');
 const args = basename(executable).toLowerCase() === 'electron.exe' ? [resolve('.')] : [];
 const artifacts = await mkdtemp(join(tmpdir(), 'harness-desktop-'));
+const workspace = join(artifacts, 'workspace');
+const originalText = 'Local test note. The calibration code is 42719.';
+await mkdir(join(workspace, 'notes'), { recursive: true });
+await writeFile(join(workspace, 'notes', 'fixture.txt'), originalText);
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
 const model = realModel || 'desktop-test';
 let actualModel = model;
-const prompt = realModel ? 'Ответь одним словом: готово.' : 'Проверка окна Harness';
+const prompt = realModel ? 'What is the calibration code from the attached file? Answer with digits only.' : 'Проверка окна Harness';
 const suppliedGguf = process.env.HARNESS_DESKTOP_TEST_GGUF;
 const importPath = suppliedGguf || (realModel ? undefined : join(artifacts, 'desktop-demo.gguf'));
 if (importPath && !suppliedGguf) {
@@ -132,6 +136,7 @@ async function openWindow() {
       HARNESS_OLLAMA_PORT: String(enginePort),
       HARNESS_DESKTOP_DEBUG_PORT: String(port),
       HARNESS_DESKTOP_TEST_HIDDEN: '0',
+      HARNESS_DESKTOP_TEST_WORKSPACE: workspace,
       ...(importPath ? { HARNESS_DESKTOP_TEST_GGUF: importPath } : {}),
     },
   });
@@ -210,6 +215,38 @@ try {
   const origin = await desktop.evaluate('location.origin');
   assert.equal((await fetch(origin + '/api/chats')).status, 403);
   await desktop.evaluate(`
+    document.querySelector('#open-workspace').click();
+    document.querySelector('#choose-workspace').click();
+  `);
+  await until(() => desktop.evaluate("document.querySelector('#workspace-entries button')?.textContent === 'notes/'"),
+    'The workspace did not open');
+  await desktop.evaluate("document.querySelector('#workspace-entries button').click()");
+  await until(() => desktop.evaluate("document.querySelector('#workspace-entries button')?.textContent === 'fixture.txt'"),
+    'The nested folder did not open');
+  await desktop.evaluate("document.querySelector('#workspace-entries button').click()");
+  await until(() => desktop.evaluate(`document.querySelector('#workspace-preview-text').textContent === ${JSON.stringify(originalText)}`),
+    'The file preview did not show the text');
+  const workspaceImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join(artifacts, 'workspace.png'), Buffer.from(workspaceImage.data, 'base64'));
+  await desktop.evaluate("document.querySelector('#attach-workspace-file').click()");
+  assert.equal(await desktop.evaluate("document.querySelector('#attachment-name').textContent"), 'notes/fixture.txt');
+  await desktop.evaluate("document.querySelector('#open-workspace').click()");
+  await until(() => desktop.evaluate("!document.querySelector('#disconnect-workspace').disabled"),
+    'Workspace actions did not settle');
+  await desktop.evaluate("document.querySelector('#disconnect-workspace').click()");
+  await until(() => desktop.evaluate("document.querySelector('#attachment-draft').hidden"),
+    'Disconnecting the workspace left an attached draft');
+  await desktop.evaluate("document.querySelector('#choose-workspace').click()");
+  await until(() => desktop.evaluate("document.querySelector('#workspace-entries button')?.textContent === 'notes/'"),
+    'The workspace did not reopen');
+  await desktop.evaluate("document.querySelector('#workspace-entries button').click()");
+  await until(() => desktop.evaluate("document.querySelector('#workspace-entries button')?.textContent === 'fixture.txt'"),
+    'The nested folder did not reopen');
+  await desktop.evaluate("document.querySelector('#workspace-entries button').click()");
+  await until(() => desktop.evaluate("!document.querySelector('#attach-workspace-file').disabled"),
+    'The attachment did not become available');
+  await desktop.evaluate("document.querySelector('#attach-workspace-file').click()");
+  await desktop.evaluate(`
     document.querySelector('#model').value = ${JSON.stringify(actualModel)};
     const input = document.querySelector('#prompt');
     input.value = ${JSON.stringify(prompt)};
@@ -220,7 +257,8 @@ try {
     'The desktop window did not complete a chat', realModel ? 900 : 160);
   const answer = await desktop.evaluate("document.querySelector('#messages li:last-child p')?.textContent");
   assert.ok(answer.trim());
-  if (!realModel) assert.equal(answer, 'Связь подтверждена.');
+  if (realModel) assert.match(answer, /\b42719\b/u);
+  else assert.equal(answer, 'Связь подтверждена.');
   const screenshot = await desktop.call('Page.captureScreenshot', { format: 'png' });
   const image = Buffer.from(screenshot.data, 'base64');
   assert.ok(image.readUInt32BE(16) >= 640 && image.readUInt32BE(20) >= 480);
@@ -237,14 +275,22 @@ try {
   await desktop.close();
   desktop = undefined;
 
+  await writeFile(join(workspace, 'notes', 'fixture.txt'), 'Изменено после отправки.');
   desktop = await openWindow();
-  await until(() => desktop.evaluate(`document.querySelector('#chat-list button')?.textContent === ${JSON.stringify(prompt)}`),
+  await until(() => desktop.evaluate("document.querySelector('#chat-list button')"),
     'The app did not restore the chat history after exit');
   await desktop.evaluate("document.querySelector('#chat-list button').click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li:last-child p')?.textContent === ${JSON.stringify(answer)}`),
     'The app did not restore the response');
+  assert.equal(await desktop.evaluate("document.querySelector('.attachment-snapshot summary')?.textContent"), 'notes/fixture.txt');
+  assert.equal(await desktop.evaluate("document.querySelector('.attachment-snapshot pre')?.textContent"), originalText);
   console.log('Desktop window, authenticated session, model library, saved history and screenshots: PASS');
   console.log(artifacts);
+} catch (error) {
+  const status = await desktop?.evaluate(`[...document.querySelectorAll('#import-status, #workspace-notice, #notice')]
+    .map((node) => node.textContent).filter(Boolean).join(' | ')`).catch(() => '');
+  if (status) console.error(status);
+  throw error;
 } finally {
   try {
     await desktop?.close();

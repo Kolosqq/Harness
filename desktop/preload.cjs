@@ -2,25 +2,31 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const PROGRESS_CHANNEL = 'harness:models:progress';
 
-async function invoke(action, ...args) {
-  const response = await ipcRenderer.invoke(`harness:models:${action}`, ...args);
+async function invoke(scope, action, ...args) {
+  const response = await ipcRenderer.invoke(`harness:${scope}:${action}`, ...args);
   if (response.error) throw new Error(response.error);
   return response.value;
 }
 
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld('harnessModels', {
-    selectFile: () => invoke('select'),
+    selectFile: () => invoke('models', 'select'),
     importModel(name) {
       if (typeof name !== 'string' || name.length > 256) return Promise.reject(new Error('Укажите имя модели.'));
-      return invoke('import', name);
+      return invoke('models', 'import', name);
     },
-    cancelImport: () => invoke('cancel'),
+    cancelImport: () => invoke('models', 'cancel'),
     onImportProgress(callback) {
       if (typeof callback !== 'function') throw new TypeError('Ожидается функция обработки прогресса.');
       const listener = (_event, progress) => callback(progress);
       ipcRenderer.on(PROGRESS_CHANNEL, listener);
       return () => ipcRenderer.removeListener(PROGRESS_CHANNEL, listener);
     },
+  });
+  contextBridge.exposeInMainWorld('harnessWorkspace', {
+    choose: () => ipcRenderer.invoke('harness:workspace:choose'),
+    list: (path) => ipcRenderer.invoke('harness:workspace:list', path),
+    read: (path) => ipcRenderer.invoke('harness:workspace:read', path),
+    disconnect: () => ipcRenderer.invoke('harness:workspace:disconnect'),
   });
 }

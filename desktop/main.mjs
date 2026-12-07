@@ -6,6 +6,7 @@ import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session } from 'electron';
 import { startHarness } from '../server.mjs';
+import { installWorkspaceBridge } from './workspace.mjs';
 
 const APP_ID = 'com.harness.desktop';
 const EXIT_TIMEOUT = 3000;
@@ -250,6 +251,7 @@ function launch() {
   let harness;
   let window;
   let disposeModelBridge;
+  let disposeWorkspaceBridge;
   let quitting = false;
   let exitCode = 0;
 
@@ -271,15 +273,18 @@ function launch() {
     if (quitting) return;
     window = createWindow(harness.origin, isolated, { debug, hidden });
     disposeModelBridge = installModelBridge(window, harness, debug);
+    disposeWorkspaceBridge = installWorkspaceBridge(window, harness.origin, debug);
     let closing = false;
     window.on('close', () => {
       closing = true;
       disposeModelBridge();
+      disposeWorkspaceBridge();
     });
     window.on('closed', () => { window = undefined; });
     window.webContents.on('render-process-gone', (_event, details) => {
       if (quitting || closing) return;
       disposeModelBridge();
+      disposeWorkspaceBridge();
       exitCode = 1;
       console.error(`Процесс окна Harness завершился: ${details.reason} (${details.exitCode}).`);
       if (!hidden) dialog.showErrorBox('Harness', 'Окно Harness перестало работать. Запустите приложение снова.');
@@ -299,6 +304,7 @@ function launch() {
     if (quitting) return;
     quitting = true;
     disposeModelBridge?.();
+    disposeWorkspaceBridge?.();
     const deadline = setTimeout(() => app.exit(1), EXIT_TIMEOUT);
     deadline.unref();
     startup.then(() => harness?.close()).catch((error) => {

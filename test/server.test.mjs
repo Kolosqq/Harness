@@ -425,6 +425,32 @@ test('reports unavailable models and keeps saved chats readable', async (t) => {
   assert.deepEqual(await getChat(app.api, path), saved);
 });
 
+test('saves a text attachment as an immutable user snapshot and reuses it after restart', async (t) => {
+  const app = await harness(t);
+  const route = await createChat(app.api);
+  const attachment = { path: 'notes/файл.txt', text: 'Исходная строка\n"в кавычках".' };
+  assert.equal((await app.api(route + '/generate', {
+    body: { model, content: 'Проверка', attachment: { ...attachment, path: 'C:/private/file.txt' } },
+  })).status, 400);
+  assert.equal((await app.api(route + '/generate', {
+    body: { model, content: 'Проверка', attachment: { ...attachment, text: 'я'.repeat(8193) } },
+  })).status, 413);
+  assert.equal((await collect(await app.api(route + '/generate', {
+    body: { model, content: 'Прочитай вложение', attachment },
+  }))).at(-1).type, 'done');
+  const original = app.engine.generations.at(-1).messages.at(-1);
+  assert.deepEqual(original.role, 'user');
+  assert.match(original.content, /Прочитай вложение/u);
+  assert.ok(original.content.includes(JSON.stringify(attachment)));
+  await app.restart();
+  const saved = (await (await app.api(route)).json()).chat;
+  assert.deepEqual(saved.messages[0], {
+    role: 'user', content: 'Прочитай вложение', status: 'complete', attachment,
+  });
+  assert.equal((await collect(await generate(app.api, route, 'Продолжи'))).at(-1).type, 'done');
+  assert.deepEqual(app.engine.generations.at(-1).messages[0], original);
+});
+
 test('model library reports disk and GPU state, unloads local models explicitly and tolerates missing stats', async (t) => {
   const app = await harness(t);
   const catalog = async () => (await (await app.api('/api/models/library')).json()).models;

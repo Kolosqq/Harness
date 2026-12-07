@@ -38,7 +38,14 @@
       </section>
       <div class="compose-area">
         <form id="composer" class="column composer">
-          <label for="prompt">Сообщение</label>
+          <div class="composer-tools">
+            <label for="prompt">Сообщение</label>
+            <button id="open-workspace" class="quiet-button" type="button" aria-haspopup="dialog" hidden>Рабочая папка</button>
+          </div>
+          <div id="attachment-draft" class="attachment-draft" hidden>
+            <span id="attachment-name"></span>
+            <button id="remove-attachment" class="quiet-button" type="button">Убрать файл</button>
+          </div>
           <div class="compose-controls">
             <textarea id="prompt" rows="3" maxlength="12000" placeholder="Напишите сообщение"></textarea>
             <button id="send" type="submit" class="primary" disabled>Отправить</button>
@@ -77,6 +84,26 @@
       <button id="refresh-models" class="quiet-button" type="button">Обновить</button>
       <p id="library-notice" role="status"></p>
     </footer>
+  </dialog>
+  <dialog id="workspace-picker" class="library workspace-picker" aria-labelledby="workspace-title">
+    <header>
+      <h2 id="workspace-title">Рабочая папка</h2>
+      <form method="dialog"><button id="close-workspace" class="quiet-button">Закрыть</button></form>
+    </header>
+    <p class="workspace-mode">Только чтение. Прикреплённый файл передаётся модели при отправке сообщения.</p>
+    <div class="workspace-actions">
+      <button id="choose-workspace" type="button" class="quiet-button">Выбрать папку</button>
+      <button id="disconnect-workspace" type="button" class="quiet-button" hidden>Отключить</button>
+    </div>
+    <p id="workspace-location" hidden></p>
+    <button id="parent-directory" type="button" class="quiet-button" hidden>Вверх</button>
+    <ul id="workspace-entries"></ul>
+    <div id="workspace-preview" hidden>
+      <strong id="workspace-preview-title"></strong>
+      <pre id="workspace-preview-text" tabindex="0"></pre>
+      <button id="attach-workspace-file" class="primary" type="button">Прикрепить к сообщению</button>
+    </div>
+    <p id="workspace-notice" role="status"></p>
   </dialog>
 </body>
 </html>

@@ -12,10 +12,12 @@ const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_INPUT_LENGTH = 32_000;
 const MAX_OUTPUT_LENGTH = 512 * 1024;
+const MAX_ATTACHMENT_BYTES = 16 * 1024;
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/workspace-ui.js', ['workspace-ui.js', 'text/javascript; charset=utf-8']],
 ]);
 const CHAT_PATH = /^\/api\/chats\/([a-f0-9-]{36})(\/generate)?$/u;
 
@@ -94,11 +96,25 @@ function line(event) {
   return `${JSON.stringify(event)}\n`;
 }
 
+function readAttachment(value) {
+  if (value === undefined) return undefined;
+  const { path, text } = value ?? {};
+  if (typeof path !== 'string' || path.length > 1024 || /[:\\\u0000-\u001f]/u.test(path)
+      || path.split('/').some((part) => !part || part === '.' || part === '..') || typeof text !== 'string') {
+    throw new HttpError(400, 'Вложение должно содержать относительный путь и текст файла.');
+  }
+  if (Buffer.byteLength(text, 'utf8') > MAX_ATTACHMENT_BYTES) {
+    throw new HttpError(413, 'Размер вложения превышает 16 КиБ.');
+  }
+  return { path, text };
+}
+
 async function generate(req, res, id, state, signal) {
   const { ollama, store } = state;
   const value = await readJson(req);
   const model = value.model;
   const content = typeof value.content === 'string' ? value.content.trim() : '';
+  const attachment = readAttachment(value.attachment);
   if (typeof model !== 'string' || !model.trim() || model.length > 256) {
     throw new HttpError(400, 'Выберите модель.');
   }
@@ -115,7 +131,7 @@ async function generate(req, res, id, state, signal) {
     signal.throwIfAborted();
     if (!models.some(({ name }) => name === model)) throw new HttpError(400, 'Выбранная модель недоступна локально.');
 
-    turn = store.beginTurn(id, content);
+    turn = store.beginTurn(id, content, attachment);
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
     res.flushHeaders();
 

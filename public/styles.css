@@ -71,6 +71,18 @@ main { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax
 .compose-area { border-top: 1px solid var(--line); background: var(--page); }
 .composer { padding: 12px 24px 16px; }
 .composer label { display: inline-block; color: var(--muted); font-size: .88rem; font-weight: 600; margin-bottom: 4px; }
+.composer-tools, .attachment-draft { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 6px; }
+.attachment-draft { background: var(--active); padding: 4px 8px; border-radius: 8px; overflow-wrap: anywhere; }
+.attachment-snapshot { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
+.attachment-snapshot summary, #attachment-name { font-size: .88rem; }
+.attachment-snapshot pre, #workspace-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+#workspace-preview pre { border: 1px solid var(--control-line); border-radius: 8px; padding: 8px; }
+.workspace-mode, #workspace-notice { color: var(--muted); font-size: .88rem; }
+.workspace-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#workspace-entries { max-height: 170px; overflow: auto; }
+#workspace-entries li { padding: 0; }
+#workspace-entries button { width: 100%; text-align: left; background: transparent; border: 0; overflow-wrap: anywhere; }
+#workspace-entries button:hover { background: var(--active); }
 .compose-controls { display: flex; gap: 10px; align-items: flex-end; }
 textarea { width: 100%; min-height: 48px; max-height: 24vh; resize: vertical; padding: 9px 12px; border: 1px solid var(--control-line); border-radius: 10px; background: var(--surface); }
 textarea::placeholder { color: var(--muted); }
