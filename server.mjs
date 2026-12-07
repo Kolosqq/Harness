@@ -2,7 +2,8 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createOllama, OllamaError } from './lib/ollama.mjs';
 import { openStore } from './lib/store.mjs';
 
@@ -92,11 +93,8 @@ function line(event) {
   return `${JSON.stringify(event)}\n`;
 }
 
-const ollama = createOllama(portFromEnv('HARNESS_OLLAMA_PORT', 11434, 1));
-let store;
-let generating = false;
-
-async function generate(req, res, id) {
+async function generate(req, res, id, state, signal) {
+  const { ollama, store } = state;
   const value = await readJson(req);
   const model = value.model;
   const content = typeof value.content === 'string' ? value.content.trim() : '';
@@ -106,16 +104,10 @@ async function generate(req, res, id) {
   if (!content) throw new HttpError(400, 'Введите сообщение.');
   if (content.length > MAX_INPUT_LENGTH) throw new HttpError(413, 'Сообщение слишком длинное.');
   if (!store.hasChat(id)) throw new HttpError(404, 'Чат не найден.');
-  if (generating) throw new HttpError(409, 'Уже выполняется другой запрос.');
+  if (state.generating) throw new HttpError(409, 'Уже выполняется другой запрос.');
   if (res.destroyed) return;
 
-  const controller = new AbortController();
-  const signal = controller.signal;
-  function disconnect() {
-    if (!res.writableEnded) controller.abort();
-  }
-  res.once('close', disconnect);
-  generating = true;
+  state.generating = true;
   let turn;
   try {
     const models = await ollama.models(signal);
@@ -143,13 +135,16 @@ async function generate(req, res, id) {
     if (!res.headersSent) throw error;
     res.end(line({ type: 'error', error: errorDetails(error).message }));
   } finally {
-    generating = false;
-    res.off('close', disconnect);
+    state.generating = false;
   }
 }
 
-async function route(req, res) {
+async function route(req, res, state, signal) {
   verifyOrigin(req);
+  if (state.accessToken && req.headers['x-harness-token'] !== state.accessToken) {
+    throw new HttpError(403, 'Откройте Harness в его настольном окне.');
+  }
+  const { ollama, store } = state;
   const path = req.url.split('?', 1)[0];
   const method = req.method;
   const asset = STATIC_FILES.get(path);
@@ -163,8 +158,9 @@ async function route(req, res) {
 
   if (path === '/api/models' && method === 'GET') {
     try {
-      sendJson(res, 200, { models: await ollama.models() });
+      sendJson(res, 200, { models: await ollama.models(signal) });
     } catch (error) {
+      if (signal.aborted) return;
       const { status, message } = errorDetails(error);
       sendJson(res, status, { models: [], error: message });
     }
@@ -189,28 +185,73 @@ async function route(req, res) {
       return;
     }
     if (action && method === 'POST') {
-      await generate(req, res, id);
+      await generate(req, res, id, state, signal);
       return;
     }
   }
   throw new HttpError(404, 'Страница не найдена.');
 }
 
-const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-  route(req, res).catch((error) => {
-    req.resume();
-    const { status, message } = errorDetails(error);
-    if (res.destroyed) return;
-    if (res.headersSent) res.end(line({ type: 'error', error: message }));
-    else sendJson(res, status, { error: message });
+export async function startHarness({
+  port = portFromEnv('HARNESS_PORT', 3210, 0),
+  dataDirectory = profileDirectory(),
+  ollamaPort = portFromEnv('HARNESS_OLLAMA_PORT', 11434, 1),
+  accessToken,
+} = {}) {
+  const store = openStore(dataDirectory);
+  const state = { store, ollama: createOllama(ollamaPort), accessToken, generating: false };
+  const requests = new Set();
+  const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, (req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    const request = route(req, res, state, controller.signal).catch((error) => {
+      req.resume();
+      if (res.destroyed) return;
+      const { status, message } = errorDetails(error);
+      if (res.headersSent) res.end(line({ type: 'error', error: message }));
+      else sendJson(res, status, { error: message });
+    }).finally(() => requests.delete(request));
+    requests.add(request);
   });
-});
+  try {
+    server.listen(port, HOST);
+    await once(server, 'listening');
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+  const origin = `http://${HOST}:${server.address().port}`;
+  let shutdown;
+  return {
+    origin,
+    close() {
+      shutdown ??= (async () => {
+        const closed = new Promise((done) => server.close(done));
+        server.closeAllConnections();
+        await closed;
+        await Promise.allSettled(requests);
+        store.close();
+      })();
+      return shutdown;
+    },
+  };
+}
 
-server.listen(portFromEnv('HARNESS_PORT', 3210, 0), HOST, () => {
-  store = openStore(profileDirectory());
-  console.log(`Harness: http://${HOST}:${server.address().port}`);
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const harness = await startHarness();
+    console.log(`Harness: ${harness.origin}`);
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+      process.once(signal, () => { void harness.close(); });
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

@@ -88,7 +88,7 @@ async function fakeOllama(t) {
   return { generations, port: server.address().port, stop };
 }
 
-async function harness(t) {
+async function harness(t, environment = {}) {
   const engine = await fakeOllama(t);
   const dataDir = await mkdtemp(join(tmpdir(), 'harness-test-'));
   let child;
@@ -111,6 +111,7 @@ async function harness(t) {
       cwd: root,
       env: {
         ...process.env,
+        ...environment,
         HARNESS_PORT: '0',
         HARNESS_OLLAMA_PORT: String(engine.port),
         HARNESS_DATA_DIR: dataDir,
@@ -363,6 +364,35 @@ test('reports Ollama generation errors and accepts a subsequent generation', asy
   assert.deepEqual(chat.messages.map(({ status }) => status), ['complete', 'error', 'complete', 'error']);
   assert.equal((await collect(await generate(app.api, path, 'Повтори'))).at(-1).type, 'done');
   assert.ok(app.engine.generations[2].messages.every(({ role }) => role === 'user'));
+});
+
+test('routes model discovery and chat directly even when an environment proxy is enabled', async (t) => {
+  let proxyRequests = 0;
+  const proxy = createServer((_request, response) => {
+    proxyRequests++;
+    response.writeHead(502).end();
+  });
+  proxy.on('connect', (_request, socket) => {
+    proxyRequests++;
+    socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => {
+    proxy.close();
+    proxy.closeAllConnections();
+  });
+  const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+  const app = await harness(t, {
+    NODE_USE_ENV_PROXY: '1',
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    NO_PROXY: '',
+  });
+  assert.deepEqual((await (await app.api('/api/models')).json()).models, [{ name: model }]);
+  const path = await createChat(app.api);
+  assert.equal((await collect(await generate(app.api, path, 'Локальный запрос'))).at(-1).type, 'done');
+  assert.equal(proxyRequests, 0);
 });
 
 test('reports unavailable models and keeps saved chats readable', async (t) => {
