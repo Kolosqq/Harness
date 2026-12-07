@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Harness — локальный чат</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Чаты">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">H</span> Harness</div>
+      <button id="new-chat" class="new-chat"><span aria-hidden="true">＋</span> Новый чат</button>
+      <nav class="history" aria-label="История чатов">
+        <h2>История</h2>
+        <ul id="chat-list"></ul>
+      </nav>
+    </aside>
+    <main>
+      <header class="toolbar">
+        <p id="chat-title">Новый чат</p>
+        <div class="model-settings">
+          <label for="model">Модель</label>
+          <select id="model" aria-label="Модель" disabled><option value="">Загрузка…</option></select>
+          <button id="refresh-models" class="quiet-button" type="button" aria-label="Обновить список моделей" title="Обновить список моделей">↻</button>
+        </div>
+      </header>
+      <section id="conversation" class="conversation" aria-label="Переписка">
+        <div class="column">
+          <div id="welcome" class="welcome">
+            <h1>Локальный чат</h1>
+            <p>Выберите модель и отправьте сообщение.</p>
+          </div>
+          <ol id="messages"></ol>
+        </div>
+      </section>
+      <div class="compose-area">
+        <form id="composer" class="column composer">
+          <label for="prompt">Сообщение</label>
+          <div class="compose-controls">
+            <textarea id="prompt" rows="3" maxlength="12000" placeholder="Напишите сообщение"></textarea>
+            <button id="send" type="submit" class="primary" disabled>Отправить</button>
+            <button id="stop" type="button" class="quiet-button" hidden>Остановить</button>
+          </div>
+          <p id="notice" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
