@@ -12,16 +12,48 @@ const executable = resolve(process.argv[2] ?? 'dist/win-unpacked/Harness.exe');
 const args = basename(executable).toLowerCase() === 'electron.exe' ? [resolve('.')] : [];
 const artifacts = await mkdtemp(join(tmpdir(), 'harness-desktop-'));
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
-const model = realModel || 'desktop-test:latest';
+const model = realModel || 'desktop-test';
+let actualModel = model;
 const prompt = realModel ? 'Ответь одним словом: готово.' : 'Проверка окна Harness';
+const suppliedGguf = process.env.HARNESS_DESKTOP_TEST_GGUF;
+const importPath = suppliedGguf || (realModel ? undefined : join(artifacts, 'desktop-demo.gguf'));
+if (importPath && !suppliedGguf) {
+  const fixture = Buffer.alloc(8192, 9);
+  fixture.write('GGUF');
+  fixture.writeUInt32LE(3, 4);
+  await writeFile(importPath, fixture);
+}
+let installed = false;
+let receivedBlob = false;
 let resident = false;
 const engine = createServer(async (request, response) => {
   if (request.url === '/api/tags') {
-    response.end(JSON.stringify({ models: [{ name: model, size: 419430400 }] }));
+    response.end(JSON.stringify({ models: installed ? [{ name: actualModel, size: 419430400 }] : [] }));
+    return;
+  }
+  if (request.url?.startsWith('/api/blobs/sha256:')) {
+    if (request.method === 'HEAD') {
+      response.writeHead(receivedBlob ? 200 : 404).end();
+      return;
+    }
+    for await (const _ of request) {
+      // The integration tests verify the transferred bytes.
+    }
+    receivedBlob = true;
+    response.writeHead(201).end();
+    return;
+  }
+  if (request.url === '/api/create') {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const data = JSON.parse(Buffer.concat(parts).toString('utf8'));
+    installed = receivedBlob && data.model.startsWith(model + ':gguf-');
+    actualModel = data.model;
+    response.end(installed ? '{"status":"success"}\n' : '{"error":"bad fixture model"}\n');
     return;
   }
   if (request.url === '/api/ps') {
-    response.end(JSON.stringify({ models: resident ? [{ name: model, size_vram: 578813952 }] : [] }));
+    response.end(JSON.stringify({ models: resident ? [{ name: actualModel, size_vram: 578813952 }] : [] }));
     return;
   }
   if (request.url === '/api/generate') {
@@ -100,6 +132,7 @@ async function openWindow() {
       HARNESS_OLLAMA_PORT: String(enginePort),
       HARNESS_DESKTOP_DEBUG_PORT: String(port),
       HARNESS_DESKTOP_TEST_HIDDEN: '0',
+      ...(importPath ? { HARNESS_DESKTOP_TEST_GGUF: importPath } : {}),
     },
   });
   let startupError;
@@ -145,13 +178,39 @@ async function openWindow() {
 let desktop;
 try {
   desktop = await openWindow();
+  if (importPath) {
+    await until(() => desktop.evaluate("document.querySelector('#open-library') && !document.querySelector('#open-library').disabled"),
+      'The model library did not open');
+    await desktop.evaluate(`
+      document.querySelector('#open-library').click();
+      document.querySelector('#import-panel').open = true;
+      document.querySelector('#choose-gguf').click();
+    `);
+    await until(() => desktop.evaluate(`document.querySelector('#gguf-name').textContent === ${JSON.stringify(basename(importPath))}`),
+      'The selected GGUF name was not displayed');
+    await desktop.evaluate(`
+      const name = document.querySelector('#import-name');
+      name.value = ${JSON.stringify(model)};
+      name.dispatchEvent(new Event('input'));
+      document.querySelector('#import-form').requestSubmit();
+    `);
+    await until(() => desktop.evaluate("document.querySelector('#import-status').textContent.startsWith('Импортирована модель ')"),
+      'The selected GGUF did not import', realModel ? 420 : 160);
+    const importImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, 'import.png'), Buffer.from(importImage.data, 'base64'));
+    await until(() => desktop.evaluate("!document.querySelector('#refresh-models').disabled"),
+      'The library did not refresh after import');
+    actualModel = await desktop.evaluate("document.querySelector('#model').value");
+    assert.ok(actualModel.startsWith(model.split(':')[0] + ':'), 'The newly imported model was not selected');
+    await desktop.evaluate("document.querySelector('#close-library').click()");
+  }
   await until(() => desktop.evaluate(`Array.from(document.querySelector('#model')?.options || [])
-    .some((option) => option.value === ${JSON.stringify(model)})`), 'The desktop window did not load the model list');
+    .some((option) => option.value === ${JSON.stringify(actualModel)})`), 'The desktop window did not load the model list');
   assert.equal(await desktop.evaluate("typeof require"), 'undefined');
   const origin = await desktop.evaluate('location.origin');
   assert.equal((await fetch(origin + '/api/chats')).status, 403);
   await desktop.evaluate(`
-    document.querySelector('#model').value = ${JSON.stringify(model)};
+    document.querySelector('#model').value = ${JSON.stringify(actualModel)};
     const input = document.querySelector('#prompt');
     input.value = ${JSON.stringify(prompt)};
     input.dispatchEvent(new Event('input'));
@@ -184,7 +243,7 @@ try {
   await desktop.evaluate("document.querySelector('#chat-list button').click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li:last-child p')?.textContent === ${JSON.stringify(answer)}`),
     'The app did not restore the response');
-  console.log('Desktop window, authenticated session, model unload, saved history and screenshots: PASS');
+  console.log('Desktop window, authenticated session, model library, saved history and screenshots: PASS');
   console.log(artifacts);
 } finally {
   try {

@@ -15,6 +15,11 @@ let loadingChat = false;
 let loadingModels = false;
 let loadingLibrary = false;
 let modelNotice = "";
+let choosingFile = false;
+let selectedGguf = null;
+let importing = false;
+let importStage = null;
+let cancelRequested = false;
 
 function showNotice(message = "", error = false) {
   notice.textContent = message || modelNotice;
@@ -24,16 +29,23 @@ function showNotice(message = "", error = false) {
 function updateControls() {
   const generating = Boolean(generation);
   const unavailable = generating || loadingChat;
+  const working = generating || loadingLibrary || importing;
   model.disabled = unavailable || loadingModels || !model.value;
   byId("open-library").disabled = loadingModels;
-  byId("refresh-models").disabled = loadingLibrary;
+  byId("refresh-models").disabled = loadingLibrary || importing;
   byId("new-chat").disabled = unavailable;
   byId("send").hidden = generating;
   byId("send").disabled = unavailable || loadingModels || !model.value || !prompt.value.trim();
   byId("stop").hidden = !generating;
   byId("stop").disabled = generation?.signal.aborted ?? false;
   for (const button of list.querySelectorAll("button")) button.disabled = unavailable;
-  for (const button of libraryList.querySelectorAll("button")) button.disabled = generating || loadingLibrary;
+  for (const button of libraryList.querySelectorAll("button")) button.disabled = working;
+  byId("close-library").disabled = importing;
+  byId("choose-gguf").disabled = choosingFile || importing;
+  byId("import-name").disabled = importing;
+  byId("start-import").disabled = working || choosingFile || !selectedGguf || !byId("import-name").value.trim();
+  byId("cancel-import").hidden = !importing;
+  byId("cancel-import").disabled = importStage === "create" || cancelRequested;
 }
 
 async function request(path, options) {
@@ -219,7 +231,7 @@ function renderLibrary(entries) {
 }
 
 async function refreshLibrary(unload) {
-  if (loadingLibrary || (unload && generation)) return;
+  if (loadingLibrary || importing || (unload && generation)) return;
   loadingLibrary = true;
   updateControls();
   libraryNotice.textContent = unload ? "Ollama освобождает память…" : "Получаем список…";
@@ -254,6 +266,96 @@ async function refreshLibrary(unload) {
     updateControls();
     if (unload && library.open) byId("refresh-models").focus();
   }
+}
+
+const nativeModels = window.harnessModels;
+if (nativeModels) {
+  const fileLabel = byId("gguf-name");
+  const nameInput = byId("import-name");
+  const importStatus = byId("import-status");
+  const progress = byId("import-progress");
+  const messages = {
+    hash: "Проверяем файл GGUF…",
+    upload: "Копируем модель в локальное хранилище Ollama…",
+    create: "Ollama регистрирует модель…",
+  };
+  byId("import-panel").hidden = false;
+  library.addEventListener("cancel", (event) => {
+    if (importing) event.preventDefault();
+  });
+  nativeModels.onImportProgress(({ stage, completed, total }) => {
+    if (!importing || !Object.hasOwn(messages, stage)) return;
+    if (stage !== importStage) {
+      importStage = stage;
+      importStatus.textContent = messages[stage];
+      updateControls();
+    }
+    if (total > 0) progress.value = Math.floor(100 * completed / total);
+    else progress.removeAttribute("value");
+  });
+  byId("choose-gguf").addEventListener("click", async () => {
+    if (choosingFile || importing) return;
+    choosingFile = true;
+    importStatus.textContent = "";
+    updateControls();
+    try {
+      const fileName = await nativeModels.selectFile();
+      if (!fileName) return;
+      selectedGguf = fileName;
+      fileLabel.textContent = fileName;
+      nameInput.value = fileName.replace(/\.gguf$/i, "").toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 64);
+      nameInput.focus();
+    } catch (error) {
+      importStatus.textContent = error.message;
+    } finally {
+      choosingFile = false;
+      updateControls();
+    }
+  });
+  nameInput.addEventListener("input", updateControls);
+  byId("cancel-import").addEventListener("click", async () => {
+    if (!importing || importStage === "create" || cancelRequested) return;
+    cancelRequested = true;
+    updateControls();
+    importStatus.textContent = "Останавливаем импорт…";
+    try {
+      await nativeModels.cancelImport();
+    } catch (error) {
+      cancelRequested = false;
+      importStatus.textContent = error.message;
+      updateControls();
+    }
+  });
+  byId("import-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (byId("start-import").disabled) return;
+    importing = true;
+    cancelRequested = false;
+    importStage = null;
+    progress.hidden = false;
+    progress.removeAttribute("value");
+    importStatus.textContent = "Подготавливаем импорт…";
+    updateControls();
+    let importedName;
+    try {
+      importedName = await nativeModels.importModel(nameInput.value);
+      selectedGguf = null;
+      fileLabel.textContent = "Файл не выбран";
+      nameInput.value = "";
+      importStatus.textContent = "Импортирована модель " + importedName + ".";
+    } catch (error) {
+      importStatus.textContent = error.message;
+    } finally {
+      importing = false;
+      progress.hidden = true;
+      updateControls();
+    }
+    if (importedName) {
+      await refreshLibrary();
+      if ([...model.options].some((option) => option.value === importedName)) model.value = importedName;
+    }
+  });
 }
 
 byId("new-chat").addEventListener("click", () => {

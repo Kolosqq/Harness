@@ -52,9 +52,27 @@
   <dialog id="library" class="library" aria-labelledby="library-title">
     <header>
       <h2 id="library-title">Локальные модели</h2>
-      <form method="dialog"><button class="quiet-button">Закрыть</button></form>
+      <form method="dialog"><button id="close-library" class="quiet-button">Закрыть</button></form>
     </header>
     <ul id="library-list"></ul>
+    <details id="import-panel" hidden>
+      <summary>Импорт из файла GGUF</summary>
+      <form id="import-form">
+        <div class="file-choice">
+          <button id="choose-gguf" class="quiet-button" type="button">Выбрать файл</button>
+          <span id="gguf-name">Файл не выбран</span>
+        </div>
+        <label for="import-name">Имя модели</label>
+        <input id="import-name" type="text" required maxlength="97" spellcheck="false" aria-describedby="import-name-help" placeholder="например, qwen-local">
+        <small id="import-name-help">Harness добавит свой тег, чтобы сохранить существующие модели.</small>
+        <div class="import-actions">
+          <button id="start-import" class="primary" type="submit" disabled>Импортировать</button>
+          <button id="cancel-import" class="quiet-button" type="button" hidden>Отменить импорт</button>
+        </div>
+        <progress id="import-progress" aria-label="Прогресс импорта" max="100" hidden></progress>
+        <p id="import-status" role="status"></p>
+      </form>
+    </details>
     <footer>
       <button id="refresh-models" class="quiet-button" type="button">Обновить</button>
       <p id="library-notice" role="status"></p>

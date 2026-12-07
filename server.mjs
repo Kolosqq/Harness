@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { GgufError, localModelName, openGguf, versionedImportName } from './lib/gguf.mjs';
 import { createOllama, OllamaError } from './lib/ollama.mjs';
 import { openStore } from './lib/store.mjs';
 
@@ -219,6 +220,7 @@ export async function startHarness({
 } = {}) {
   const store = openStore(dataDirectory);
   const state = { store, ollama: createOllama(ollamaPort), accessToken, generating: false };
+  const lifetime = new AbortController();
   const requests = new Set();
   const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, (req, res) => {
     const controller = new AbortController();
@@ -247,14 +249,55 @@ export async function startHarness({
   }
   const origin = `http://${HOST}:${server.address().port}`;
   let shutdown;
+  let pendingImport;
   return {
     origin,
+    async importModel({ filePath, fileIdentity, name, signal, onProgress = () => {} }) {
+      const operation = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+      let registering = false;
+      try {
+        operation.throwIfAborted();
+        if (state.generating) throw new GgufError('Дождитесь завершения текущего запроса к модели.');
+        const fullName = localModelName(name);
+        const versionedName = versionedImportName(fullName);
+        state.generating = true;
+        pendingImport = (async () => {
+          if (await state.ollama.hasModel(fullName, operation)) {
+            throw new GgufError('Модель с таким именем уже существует. Выберите другое имя.');
+          }
+          const file = await openGguf(filePath, operation, onProgress, fileIdentity);
+          try {
+            await state.ollama.importGguf(versionedName, file, operation, (progress) => {
+              if (progress.stage === 'create') registering = true;
+              onProgress(progress);
+            });
+            return versionedName;
+          } finally {
+            await file.close();
+          }
+        })();
+        try {
+          return await pendingImport;
+        } finally {
+          pendingImport = undefined;
+          state.generating = false;
+        }
+      } catch (error) {
+        const knownError = error instanceof GgufError || error instanceof OllamaError;
+        let message = knownError ? error.message : 'Не удалось импортировать модель.';
+        if (operation.aborted) {
+          message = registering ? 'Ollama мог завершить регистрацию. Проверьте список моделей.' : 'Импорт остановлен.';
+        }
+        throw Object.assign(new Error(message), { code: 'HARNESS_IMPORT' });
+      }
+    },
     close() {
       shutdown ??= (async () => {
+        lifetime.abort();
         const closed = new Promise((done) => server.close(done));
         server.closeAllConnections();
         await closed;
-        await Promise.allSettled(requests);
+        await Promise.allSettled([...requests, pendingImport]);
         store.close();
       })();
       return shutdown;

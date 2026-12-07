@@ -30,11 +30,11 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--ink); background: var(--page); }
-button, select, textarea { font: inherit; color: inherit; }
+button, select, textarea, input { font: inherit; color: inherit; }
 button, select { min-height: 44px; }
 button { cursor: pointer; }
 button:disabled, select:disabled { cursor: default; opacity: .65; }
-button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 [hidden] { display: none !important; }
 .workspace { display: grid; grid-template-columns: minmax(200px, 258px) minmax(0, 1fr); height: 100dvh; }
 .sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 16px 16px; background: var(--panel); border-right: 1px solid var(--line); }
@@ -87,6 +87,15 @@ textarea::placeholder { color: var(--muted); }
 .library li > div { min-width: 0; overflow-wrap: anywhere; }
 .library small { display: block; color: var(--muted); }
 #library-notice { margin: 0; color: var(--muted); font-size: .88rem; }
+#import-panel { border-block: 1px solid var(--line); margin: 8px 0 14px; padding: 12px 0; }
+#import-panel summary { cursor: pointer; font-weight: 600; }
+#import-form { display: grid; gap: 8px; margin-top: 10px; }
+#import-form label, #gguf-name, #import-status { color: var(--muted); font-size: .9rem; }
+#import-name { min-width: 0; min-height: 44px; padding: 6px 10px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--surface); }
+.file-choice, .import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+#gguf-name { min-width: 0; overflow-wrap: anywhere; }
+#import-status { margin: 0; overflow-wrap: anywhere; }
+#import-progress { width: 100%; accent-color: var(--accent); }
 @media (max-width: 675px) {
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; display: grid; gap: 4px 12px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }

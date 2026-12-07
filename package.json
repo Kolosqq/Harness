@@ -1,7 +1,7 @@
 {
   "name": "harness",
   "productName": "Harness",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Локальный чат Harness для Windows",
   "main": "desktop/main.mjs",
