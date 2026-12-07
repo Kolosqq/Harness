@@ -1,0 +1,15 @@
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 2
+max_depth = 1
+default_subagent_model = "gpt-6.2-sol"
+default_subagent_reasoning_effort = "medium"
+
+[features.multi_agent_v2]
+enabled = true
+# V2 counts the Tech Lead in the session total.
+max_concurrent_threads_per_session = 3
+subagent_developer_instructions = "Work only on the assigned task. Never spawn or delegate to other agents."
