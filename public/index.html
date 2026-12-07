@@ -24,7 +24,7 @@
         <div class="model-settings">
           <label for="model">Модель</label>
           <select id="model" aria-label="Модель" disabled><option value="">Загрузка…</option></select>
-          <button id="refresh-models" class="quiet-button" type="button" aria-label="Обновить список моделей" title="Обновить список моделей">↻</button>
+          <button id="open-library" class="quiet-button" type="button" aria-haspopup="dialog" disabled>Модели</button>
         </div>
       </header>
       <section id="conversation" class="conversation" aria-label="Переписка">
@@ -49,5 +49,16 @@
       </div>
     </main>
   </div>
+  <dialog id="library" class="library" aria-labelledby="library-title">
+    <header>
+      <h2 id="library-title">Локальные модели</h2>
+      <form method="dialog"><button class="quiet-button">Закрыть</button></form>
+    </header>
+    <ul id="library-list"></ul>
+    <footer>
+      <button id="refresh-models" class="quiet-button" type="button">Обновить</button>
+      <p id="library-notice" role="status"></p>
+    </footer>
+  </dialog>
 </body>
 </html>

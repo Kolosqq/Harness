@@ -5,11 +5,15 @@ const messages = byId("messages");
 const model = byId("model");
 const prompt = byId("prompt");
 const notice = byId("notice");
+const library = byId("library");
+const libraryList = byId("library-list");
+const libraryNotice = byId("library-notice");
 let chats = [];
 let selected = null;
 let generation = null;
 let loadingChat = false;
 let loadingModels = false;
+let loadingLibrary = false;
 let modelNotice = "";
 
 function showNotice(message = "", error = false) {
@@ -21,13 +25,15 @@ function updateControls() {
   const generating = Boolean(generation);
   const unavailable = generating || loadingChat;
   model.disabled = unavailable || loadingModels || !model.value;
-  byId("refresh-models").disabled = unavailable || loadingModels;
+  byId("open-library").disabled = loadingModels;
+  byId("refresh-models").disabled = loadingLibrary;
   byId("new-chat").disabled = unavailable;
   byId("send").hidden = generating;
   byId("send").disabled = unavailable || loadingModels || !model.value || !prompt.value.trim();
   byId("stop").hidden = !generating;
   byId("stop").disabled = generation?.signal.aborted ?? false;
   for (const button of list.querySelectorAll("button")) button.disabled = unavailable;
+  for (const button of libraryList.querySelectorAll("button")) button.disabled = generating || loadingLibrary;
 }
 
 async function request(path, options) {
@@ -127,10 +133,17 @@ async function openChat(id) {
   }
 }
 
+function applyModels(models) {
+  const previous = model.value;
+  model.replaceChildren(...(models.length
+    ? models.map(({ name }) => new Option(name, name))
+    : [new Option("Нет доступных моделей", "")]));
+  if (models.some(({ name }) => name === previous)) model.value = previous;
+}
+
 async function refreshModels() {
   loadingModels = true;
   updateControls();
-  const previous = model.value;
   let models = [];
   try {
     const response = await request("/api/models");
@@ -139,10 +152,7 @@ async function refreshModels() {
   } catch (error) {
     modelNotice = "Модели недоступны. Запустите Ollama и обновите список.";
   } finally {
-    model.replaceChildren(...(models.length
-      ? models.map(({ name }) => new Option(name, name))
-      : [new Option("Нет доступных моделей", "")]));
-    if (models.some(({ name }) => name === previous)) model.value = previous;
+    applyModels(models);
     loadingModels = false;
     updateControls();
     showNotice();
@@ -172,13 +182,92 @@ async function readStream(response, onDelta) {
   }
 }
 
+function displaySize(bytes) {
+  if (bytes === 0) return "0 МиБ";
+  return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(bytes / (1024 ** 2)) + " МиБ";
+}
+
+function renderLibrary(entries) {
+  libraryList.replaceChildren();
+  for (const entry of entries) {
+    const item = document.createElement("li");
+    const details = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = entry.name;
+    const state = document.createElement("small");
+    const status = entry.loaded === null ? "Состояние памяти неизвестно"
+      : entry.loaded ? "Загружена" : "Выгружена";
+    state.textContent = [
+      status,
+      entry.sizeBytes === null ? null : displaySize(entry.sizeBytes) + " на диске",
+      entry.quantization,
+      entry.vramBytes === null ? null : displaySize(entry.vramBytes) + " VRAM",
+    ].filter(Boolean).join(" · ");
+    details.append(name, state);
+    item.append(details);
+    if (entry.loaded) {
+      const unload = document.createElement("button");
+      unload.type = "button";
+      unload.className = "quiet-button";
+      unload.textContent = "Выгрузить";
+      unload.setAttribute("aria-label", "Выгрузить " + entry.name);
+      unload.addEventListener("click", () => refreshLibrary(entry.name));
+      item.append(unload);
+    }
+    libraryList.append(item);
+  }
+}
+
+async function refreshLibrary(unload) {
+  if (loadingLibrary || (unload && generation)) return;
+  loadingLibrary = true;
+  updateControls();
+  libraryNotice.textContent = unload ? "Ollama освобождает память…" : "Получаем список…";
+  let requested = false;
+  try {
+    if (unload) {
+      await request("/api/models/unload", post({ model: unload }));
+      requested = true;
+    }
+    const response = await request("/api/models/library");
+    const { models } = await response.json();
+    renderLibrary(models);
+    if (!models.length) libraryNotice.textContent = "Локальные модели не установлены.";
+    else if (unload) libraryNotice.textContent = models.find((entry) => entry.name === unload)?.loaded === false
+      ? "Модель выгружена." : "Запрос на выгрузку принят. Обновите список для проверки.";
+    else libraryNotice.textContent = "";
+    applyModels(models);
+    modelNotice = models.length ? "" : "В Ollama пока нет установленных локальных моделей.";
+    if (!generation) showNotice();
+  } catch (error) {
+    if (!unload || requested) libraryList.replaceChildren();
+    if (!unload) {
+      applyModels([]);
+      modelNotice = "Модели недоступны. Запустите Ollama и обновите список.";
+      if (!generation) showNotice();
+    }
+    libraryNotice.textContent = requested
+      ? "Запрос на выгрузку принят. Состояние памяти пока неизвестно."
+      : error.message;
+  } finally {
+    loadingLibrary = false;
+    updateControls();
+    if (unload && library.open) byId("refresh-models").focus();
+  }
+}
+
 byId("new-chat").addEventListener("click", () => {
   showChat(null);
   renderHistory();
   showNotice();
   prompt.focus();
 });
-byId("refresh-models").addEventListener("click", refreshModels);
+byId("open-library").addEventListener("click", () => {
+  if (loadingModels) return;
+  library.showModal();
+  void refreshLibrary();
+});
+byId("refresh-models").addEventListener("click", () => refreshLibrary());
 prompt.addEventListener("input", updateControls);
 byId("stop").addEventListener("click", () => {
   generation?.abort();

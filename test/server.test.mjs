@@ -19,17 +19,33 @@ function ollamaDelta(response, content) {
 
 async function fakeOllama(t) {
   const generations = [];
+  const unloads = [];
+  let loaded = true;
+  let statsAvailable = true;
   const server = createServer(async (incoming, response) => {
     if (incoming.url === '/api/tags') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({
         models: [
-          { name: model },
-          { name: model },
+          { name: model, size: 2000, details: { quantization_level: 'Q4_K_M' } },
+          { name: model, size: 2000, details: { quantization_level: 'Q4_K_M' } },
           { name: 'remote-only:latest', remote_host: 'https://other.example' },
           { name: 'example:cloud' },
         ],
       }));
+      return;
+    }
+    if (incoming.url === '/api/ps') {
+      if (!statsAvailable) return response.writeHead(503).end();
+      response.end(JSON.stringify({ models: loaded ? [{ name: model, size_vram: 1800 }] : [] }));
+      return;
+    }
+    if (incoming.method === 'POST' && incoming.url === '/api/generate') {
+      const parts = [];
+      for await (const part of incoming) parts.push(part);
+      unloads.push(JSON.parse(Buffer.concat(parts).toString('utf8')));
+      loaded = false;
+      response.end(JSON.stringify({ done: true, done_reason: 'unload' }));
       return;
     }
     if (incoming.method !== 'POST' || incoming.url !== '/api/chat') {
@@ -85,7 +101,7 @@ async function fakeOllama(t) {
     await once(server, 'close');
   }
   t.after(stop);
-  return { generations, port: server.address().port, stop };
+  return { generations, unloads, disableStats() { statsAvailable = false; }, port: server.address().port, stop };
 }
 
 async function harness(t, environment = {}) {
@@ -407,6 +423,36 @@ test('reports unavailable models and keeps saved chats readable', async (t) => {
   assert.deepEqual(unavailable.models, []);
   assert.ok(typeof unavailable.error === 'string' && unavailable.error.length > 0);
   assert.deepEqual(await getChat(app.api, path), saved);
+});
+
+test('model library reports disk and GPU state, unloads local models explicitly and tolerates missing stats', async (t) => {
+  const app = await harness(t);
+  const catalog = async () => (await (await app.api('/api/models/library')).json()).models;
+  assert.deepEqual(await catalog(), [{
+    name: model, sizeBytes: 2000, quantization: 'Q4_K_M', loaded: true, vramBytes: 1800,
+  }]);
+  assert.equal((await app.api('/api/models/unload', { body: { model: 'example:cloud' } })).status, 404);
+  assert.equal(app.engine.unloads.length, 0);
+
+  const controller = new AbortController();
+  const chat = await createChat(app.api);
+  const stream = events(await generate(app.api, chat, 'Останови ответ', controller.signal));
+  await stream.next();
+  try {
+    assert.equal((await app.api('/api/models/unload', { body: { model } })).status, 409);
+    assert.equal(app.engine.unloads.length, 0);
+  } finally {
+    controller.abort();
+    await stream.return().catch((error) => { if (error.name !== 'AbortError') throw error; });
+  }
+  await app.engine.generations.at(-1).completed;
+  assert.equal((await app.api('/api/models/unload', { body: { model } })).status, 200);
+  assert.deepEqual(app.engine.unloads, [{ model, keep_alive: 0, stream: false }]);
+  assert.equal((await catalog())[0].loaded, false);
+  assert.equal((await app.api('/api/models/unload', { body: { model } })).status, 200);
+  assert.equal(app.engine.unloads.length, 1);
+  app.engine.disableStats();
+  assert.equal((await catalog())[0].loaded, null);
 });
 
 test('rejects invalid requests and restricts access to the loopback app origin', async (t) => {

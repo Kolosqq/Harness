@@ -11,10 +11,23 @@ const browserPath = process.env.HARNESS_BROWSER ?? join(
 );
 const dir = await mkdtemp(join(tmpdir(), 'harness-headless-'));
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let loaded = true;
+let engineAvailable = true;
+let resumeModelDiscovery;
+const initialModels = new Promise((resolve) => { resumeModelDiscovery = resolve; });
 const fake = createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json');
-  if (req.url === '/api/tags') return res.end(JSON.stringify({models:[{name:'local-test'}]}));
+  if (req.url === '/api/tags') {
+    await initialModels;
+    if (!engineAvailable) return res.writeHead(503).end();
+    return res.end(JSON.stringify({models:[{name:'local-test',size:400 * 1024 ** 2}]}));
+  }
+  if (req.url === '/api/ps') return res.end(JSON.stringify({models:loaded ? [{name:'local-test',size_vram:550 * 1024 ** 2}] : []}));
   for await (const _ of req) {}
+  if (req.url === '/api/generate') {
+    loaded = false;
+    return res.end(JSON.stringify({ done: true }));
+  }
   res.write(JSON.stringify({message:{content:'Ответ '},done:false})+'\n');
   await sleep(900);
   if (!res.destroyed) res.end(JSON.stringify({message:{content:'сохранён.'},done:true})+'\n');
@@ -76,7 +89,10 @@ try {
   }
   await size(1280,800,'light');
   await call('Page.navigate',{url:origin});
+  await wait("document.querySelector('#open-library')?.disabled", 'Model library opened before initial discovery');
+  resumeModelDiscovery();
   await wait("document.querySelector('#model')?.value === 'local-test'",'Model list failed');
+  assert.equal(await js("document.querySelector('#open-library').disabled"), false);
   await shot('desktop.png');
   await send('Проверка истории');
   await wait("document.querySelector('#messages')?.textContent.includes('Ответ ')",'First stream chunk failed');
@@ -88,6 +104,13 @@ try {
   await size(390,740,'dark');
   assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'),true);
   await shot('compact.png');
+  await js("document.querySelector('#open-library').click()");
+  await wait("document.querySelector('#library-list').textContent.includes('550 МиБ VRAM')",'Model library did not show allocated VRAM');
+  await shot('model-library.png');
+  await js("document.querySelector('#library-list button').click()");
+  await wait("document.querySelector('#library-notice').textContent === 'Модель выгружена.'",'Model unload did not update the library');
+  assert.equal(loaded, false);
+  await js("document.querySelector('#library form button').click()");
   await send('Проверка отмены');
   await wait("!document.querySelector('#stop').hidden",'Stop button not present');
   await wait("(document.querySelector('#messages')?.textContent.match(/Ответ/g) || []).length === 2",'Partial answer not displayed');
@@ -106,8 +129,14 @@ try {
   await wait("document.querySelector('#notice')?.textContent === 'Генерация остановлена.'",'Stop UI did not recover');
   assert.ok(await js('window.stopGets >= 2'), 'UI must retry a stale pending result after Stop');
   assert.ok(await js("document.querySelector('#messages li:last-child small')?.textContent === 'Прервано'"));
-  console.log('Headless UI and cancellation regression PASS:',dir);
+  engineAvailable = false;
+  await js("document.querySelector('#open-library').click()");
+  await wait("document.querySelector('#model').disabled && document.querySelector('#model').value === ''",
+    'Disconnected model remained available in the composer');
+  assert.ok(await js("document.querySelector('#send').disabled"));
+  console.log('Headless UI, cancellation and model library regressions PASS:',dir);
 } finally {
+  resumeModelDiscovery();
   if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ id: 1000000, method: 'Browser.close' }));
     await Promise.race([once(browser, 'exit'), sleep(300)]);

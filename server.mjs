@@ -166,6 +166,25 @@ async function route(req, res, state, signal) {
     }
     return;
   }
+  if (path === '/api/models/library' && method === 'GET') {
+    sendJson(res, 200, await ollama.library(signal));
+    return;
+  }
+  if (path === '/api/models/unload' && method === 'POST') {
+    const { model } = await readJson(req);
+    if (typeof model !== 'string' || !model.trim() || model.length > 256) {
+      throw new HttpError(400, 'Выберите модель.');
+    }
+    if (state.generating) throw new HttpError(409, 'Дождитесь завершения текущего запроса.');
+    state.generating = true;
+    try {
+      if (!await ollama.unload(model, signal)) throw new HttpError(404, 'Локальная модель не найдена.');
+      sendJson(res, 200, { requested: true });
+    } finally {
+      state.generating = false;
+    }
+    return;
+  }
   if (path === '/api/chats' && method === 'GET') {
     sendJson(res, 200, { chats: store.listChats() });
     return;

@@ -14,9 +14,20 @@ const artifacts = await mkdtemp(join(tmpdir(), 'harness-desktop-'));
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
 const model = realModel || 'desktop-test:latest';
 const prompt = realModel ? 'Ответь одним словом: готово.' : 'Проверка окна Harness';
+let resident = false;
 const engine = createServer(async (request, response) => {
   if (request.url === '/api/tags') {
-    response.end(JSON.stringify({ models: [{ name: model }] }));
+    response.end(JSON.stringify({ models: [{ name: model, size: 419430400 }] }));
+    return;
+  }
+  if (request.url === '/api/ps') {
+    response.end(JSON.stringify({ models: resident ? [{ name: model, size_vram: 578813952 }] : [] }));
+    return;
+  }
+  if (request.url === '/api/generate') {
+    request.resume();
+    resident = false;
+    response.end(JSON.stringify({ done: true, done_reason: 'unload' }));
     return;
   }
   if (request.url !== '/api/chat') {
@@ -27,6 +38,7 @@ const engine = createServer(async (request, response) => {
     // Drain the incoming chat payload.
   }
   response.setHeader('Content-Type', 'application/x-ndjson');
+  resident = true;
   response.write(JSON.stringify({ message: { content: 'Связь ' }, done: false }) + '\n');
   await delay(200);
   response.end(JSON.stringify({ message: { content: 'подтверждена.' }, done: true }) + '\n');
@@ -154,6 +166,15 @@ try {
   const image = Buffer.from(screenshot.data, 'base64');
   assert.ok(image.readUInt32BE(16) >= 640 && image.readUInt32BE(20) >= 480);
   await writeFile(join(artifacts, 'desktop.png'), image);
+  await desktop.evaluate("document.querySelector('#open-library').click()");
+  await until(() => desktop.evaluate("document.querySelector('#library-list').textContent.includes('VRAM')"),
+    'The window did not show the loaded model');
+  const catalogImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join(artifacts, 'library.png'), Buffer.from(catalogImage.data, 'base64'));
+  await desktop.evaluate("document.querySelector('#library-list button').click()");
+  await until(() => desktop.evaluate("document.querySelector('#library-notice').textContent === 'Модель выгружена.'"),
+    'The window did not confirm model unload');
+  await desktop.evaluate("document.querySelector('#library form button').click()");
   await desktop.close();
   desktop = undefined;
 
@@ -163,7 +184,7 @@ try {
   await desktop.evaluate("document.querySelector('#chat-list button').click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li:last-child p')?.textContent === ${JSON.stringify(answer)}`),
     'The app did not restore the response');
-  console.log('Desktop window, authenticated session, saved history and screenshot: PASS');
+  console.log('Desktop window, authenticated session, model unload, saved history and screenshots: PASS');
   console.log(artifacts);
 } finally {
   try {
