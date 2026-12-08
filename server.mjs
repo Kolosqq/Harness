@@ -162,13 +162,13 @@ async function generate(req, res, id, state, signal) {
       ? runWorkspaceAgent({ ollama, model, messages: turn.context, workspace, signal })
       : plainResponse(ollama, model, turn.context, signal);
     for await (const event of output) {
+      const committedEdit = event.type === 'tool' && event.name === 'edit_workspace' && event.status === 'complete';
+      if (event.type === 'tool' && (committedEdit || !signal.aborted)) store.recordTool(turn.assistant, event);
       signal.throwIfAborted();
       if (event.type === 'delta') {
         length += event.content.length;
         if (length > MAX_OUTPUT_LENGTH) throw new OllamaError('Ответ модели превысил допустимый размер.');
         store.append(turn.assistant, event.content);
-      } else if (event.type === 'tool') {
-        store.recordTool(turn.assistant, event);
       }
       if (!res.write(line(event))) await once(res, 'drain', { signal });
     }

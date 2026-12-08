@@ -1,6 +1,11 @@
 import { dialog, ipcMain } from 'electron';
 import { openWorkspace, WorkspaceError } from '../lib/workspace.mjs';
 
+function visibleFragment(value) {
+  return JSON.stringify(value).replace(/[\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu,
+    (character) => character.split('').map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
+}
+
 export function installWorkspaceBridge(window, harness, debug) {
   const { origin } = harness;
   const contents = window.webContents;
@@ -106,7 +111,7 @@ export function installWorkspaceBridge(window, harness, debug) {
           type: 'question',
           title: 'Чтение рабочей папки',
           message: `Разрешить агенту читать файлы в папке «${selected.name}» для этой задачи?`,
-          detail: `Папка: ${selectedPath}\nМодель: ${task.model}\nЗапрос: ${task.content.slice(0, 400)}${task.content.length > 400 ? '…' : ''}${attachment ? '\nВложение: ' + attachment : ''}\n\nРазрешение закончится вместе с задачей.`,
+          detail: `Папка: ${selectedPath}\nМодель: ${task.model}\nЗапрос: ${task.content.slice(0, 400)}${task.content.length > 400 ? '…' : ''}${attachment ? '\nВложение: ' + attachment : ''}\n\nРазрешение закончится вместе с задачей. Каждая правка требует отдельного подтверждения.`,
           buttons: ['Разрешить чтение', 'Отмена'],
           defaultId: 1,
           cancelId: 1,
@@ -121,8 +126,37 @@ export function installWorkspaceBridge(window, harness, debug) {
         validate();
         return result;
       };
+      const edit = async (path, before, after, signal) => {
+        validate();
+        signal?.throwIfAborted();
+        if (typeof before !== 'string' || typeof after !== 'string'
+          || before.length > 240 || after.length > 240) {
+          throw new WorkspaceError('Предложите замену длиной до 240 символов на фрагмент.');
+        }
+        const plan = await selected.planEdit(path, before, after);
+        validate();
+        signal?.throwIfAborted();
+        const testDecision = debug ? process.env.HARNESS_DESKTOP_APPROVE_TEST_EDIT : undefined;
+        const approved = testDecision === '1' || testDecision === '0'
+          ? testDecision === '1'
+          : (await dialog.showMessageBox(window, {
+            type: 'question',
+            title: 'Применение правки',
+            message: 'Применить замену в выбранном файле?',
+            detail: `Папка: ${visibleFragment(selectedPath)}\nФайл: ${visibleFragment(plan.path)}\n\nБыло: ${visibleFragment(plan.before)}\n\nСтанет: ${visibleFragment(plan.after)}`,
+            buttons: ['Применить правку', 'Отклонить'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+            signal,
+          })).response === 0;
+        if (!approved) throw Object.assign(new WorkspaceError('Пользователь отклонил правку.'), { editDeclined: true });
+        validate();
+        signal?.throwIfAborted();
+        await plan.apply({ signal, beforeCommit: validate });
+      };
       if (unspentToken) harness.revokeWorkspaceGrant(unspentToken);
-      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read') }, task);
+      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read'), edit }, task);
       unspentToken = grant.token;
       return grant;
     } finally {

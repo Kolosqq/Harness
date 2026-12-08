@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -14,6 +14,10 @@ const artifacts = await mkdtemp(join(tmpdir(), 'harness-desktop-'));
 const workspace = join(artifacts, 'workspace');
 const originalText = 'Local test note. The calibration code is 42719.';
 const agentMarker = 'bronze meadow 92361';
+const declineEdit = process.env.HARNESS_DESKTOP_TEST_DECLINE === '1';
+const editFile = join(workspace, 'notes', 'edit.txt');
+const oldFragment = 'release = "draft"';
+const newFragment = 'release = "ready"';
 await mkdir(join(workspace, 'notes'), { recursive: true });
 await writeFile(join(workspace, 'notes', 'fixture.txt'), originalText);
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
@@ -78,7 +82,12 @@ const engine = createServer(async (request, response) => {
   resident = true;
   if (body.tools?.length) {
     const previousTool = body.messages.at(-1);
-    const message = previousTool.role === 'tool'
+    const edit = body.messages.filter(({ role }) => role === 'user').at(-1)?.content?.startsWith('Call edit_workspace');
+    const message = edit ? (previousTool.role === 'tool'
+      ? { content: JSON.parse(previousTool.content).applied ? 'Edit applied.' : 'Edit declined.' }
+      : { content: '', tool_calls: [{ function: { name: 'edit_workspace',
+        arguments: { path: 'notes/edit.txt', before: oldFragment, after: newFragment } } }] })
+      : previousTool.role === 'tool'
       ? { content: previousTool.content.includes(agentMarker) ? agentMarker : 'Missing source' }
       : { content: '', tool_calls: [{ function: { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } } }] };
     response.end(JSON.stringify({ message: { role: 'assistant', ...message }, done: true }) + '\n');
@@ -147,6 +156,7 @@ async function openWindow() {
       HARNESS_DESKTOP_TEST_HIDDEN: '0',
       HARNESS_DESKTOP_TEST_WORKSPACE: workspace,
       HARNESS_DESKTOP_APPROVE_TEST_AGENT: '1',
+      HARNESS_DESKTOP_APPROVE_TEST_EDIT: declineEdit ? '0' : '1',
       ...(importPath ? { HARNESS_DESKTOP_TEST_GGUF: importPath } : {}),
     },
   });
@@ -289,6 +299,29 @@ try {
   assert.ok(await desktop.evaluate("document.querySelector('.agent-events')?.textContent.includes('notes/agent.txt')"));
   const agentImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
   await writeFile(join(artifacts, 'agent.png'), Buffer.from(agentImage.data, 'base64'));
+  const checkEdit = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_EDIT === '1';
+  if (checkEdit) {
+    await writeFile(editFile, oldFragment + '\n');
+    const editPrompt = 'Call edit_workspace with the JSON arguments '
+      + JSON.stringify({ path: 'notes/edit.txt', before: oldFragment, after: newFragment })
+      + '. Report whether the edit was applied.';
+    await desktop.evaluate(`
+      document.querySelector('#new-chat').click();
+      const editField = document.querySelector('#prompt');
+      editField.value = ${JSON.stringify(editPrompt)};
+      editField.dispatchEvent(new Event('input'));
+      document.querySelector('#run-agent').click();
+    `);
+    await until(() => desktop.evaluate(declineEdit
+      ? "document.querySelector('.agent-events')?.textContent.includes('отклонено')"
+      : "document.querySelector('.agent-events')?.textContent.includes('notes/edit.txt')"),
+    'The expected edit outcome was not shown');
+    await until(() => desktop.evaluate("document.querySelector('#notice').textContent === 'Ответ сохранён.'"),
+      'The edit task did not finish');
+    assert.equal(await readFile(editFile, 'utf8'), (declineEdit ? oldFragment : newFragment) + '\n');
+    const editImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, 'edit.png'), Buffer.from(editImage.data, 'base64'));
+  }
   await desktop.evaluate("document.querySelector('#open-library').click()");
   await until(() => desktop.evaluate("document.querySelector('#library-list').textContent.includes('VRAM')"),
     'The window did not show the loaded model');
@@ -303,13 +336,13 @@ try {
 
   await writeFile(join(workspace, 'notes', 'fixture.txt'), 'Изменено после отправки.');
   desktop = await openWindow();
-  await until(() => desktop.evaluate("document.querySelectorAll('#chat-list button').length === 2"),
+  await until(() => desktop.evaluate(`document.querySelectorAll('#chat-list button').length === ${checkEdit ? 3 : 2}`),
     'The app did not restore the chat history after exit');
   await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => b.textContent.startsWith('Call read_workspace')).click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li.turn:last-child > p')?.textContent.includes(${JSON.stringify(agentMarker)})`),
     'The app did not restore the agent response');
   assert.ok(await desktop.evaluate("document.querySelector('.agent-events')?.textContent.includes('notes/agent.txt')"));
-  await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => !b.textContent.startsWith('Call read_workspace')).click()");
+  await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => !b.textContent.startsWith('Call ')).click()");
   await until(() => desktop.evaluate("document.querySelector('.attachment-snapshot summary')?.textContent === 'notes/fixture.txt'"),
     'The app did not restore the attachment history');
   assert.equal(await desktop.evaluate("document.querySelector('.attachment-snapshot summary')?.textContent"), 'notes/fixture.txt');

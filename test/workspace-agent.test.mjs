@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { openWorkspace } from '../lib/workspace.mjs';
+import { openWorkspace, WorkspaceError } from '../lib/workspace.mjs';
 import { startHarness } from '../server.mjs';
 
 const model = 'fixture:latest';
@@ -45,7 +45,7 @@ async function fixture(t, plan) {
   const generate = (id, token, override) => post(`/api/chats/${id}/generate`, {
     ...task, ...override, workspaceGrant: token,
   });
-  return { core, workspace, rounds, createChat, generate };
+  return { core, workspace, rounds, createChat, generate, filePath: join(files, 'note.txt') };
 }
 
 function call(name, path) {
@@ -151,4 +151,28 @@ test('stopping a stalled file read releases the task and ignores its late result
   const history = (await (await fetch(core.origin + '/api/chats/' + id)).json()).chat;
   assert.equal(history.messages[1].tools[0].status, 'interrupted');
   assert.ok(!JSON.stringify(history).includes('late result'));
+});
+
+test('records a confirmed edit and leaves the file intact after a refusal', async (t) => {
+  const replacement = { path: 'note.txt', before: 'ember-hill-298', after: 'cedar-lake-517' };
+  const { core, workspace, createChat, generate, filePath, rounds } = await fixture(t, ({ messages }) =>
+    messages.at(-1).role === 'tool' ? { content: 'Reported.' } : {
+      tool_calls: [{ function: { name: 'edit_workspace', arguments: replacement } }],
+    });
+  const id = await createChat();
+  let decisions = 0;
+  const edit = async (path, before, after, signal) => {
+    decisions++;
+    if (decisions === 1) throw Object.assign(new WorkspaceError('Пользователь отклонил правку.'), { editDeclined: true });
+    const plan = await workspace.planEdit(path, before, after);
+    await plan.apply({ signal });
+  };
+  const grant = () => core.grantWorkspace(id, { ...workspace, edit }, task).token;
+  const declined = await events(await generate(id, grant()));
+  assert.ok(declined.some((event) => event.name === 'edit_workspace' && event.status === 'error'));
+  assert.ok(!rounds.at(-1).tools.some((tool) => tool.function.name === 'edit_workspace'));
+  assert.equal(await readFile(filePath, 'utf8'), 'The marker is ember-hill-298.');
+  const applied = await events(await generate(id, grant()));
+  assert.ok(applied.some((event) => event.name === 'edit_workspace' && event.path === 'note.txt' && event.status === 'complete'));
+  assert.equal(await readFile(filePath, 'utf8'), 'The marker is cedar-lake-517.');
 });
