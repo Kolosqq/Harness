@@ -43,6 +43,7 @@ function updateControls() {
   byId("new-chat").disabled = unavailable;
   byId("send").hidden = generating;
   byId("send").disabled = unavailable || loadingModels || workspaceUi?.isOperating() || !model.value || !prompt.value.trim();
+  byId("run-agent").disabled = byId("send").disabled || !workspaceUi?.canGrant();
   byId("stop").hidden = !generating;
   byId("stop").disabled = generation?.signal.aborted ?? false;
   for (const button of list.querySelectorAll("button")) button.disabled = unavailable;
@@ -91,7 +92,31 @@ function renderHistory() {
   updateControls();
 }
 
-function renderMessage(role, content, status, attachment) {
+function renderTool(item, event) {
+  let steps = item.querySelector(".agent-events");
+  if (!steps) {
+    steps = document.createElement("details");
+    steps.className = "agent-events";
+    const title = document.createElement("summary");
+    title.textContent = "Действия агента";
+    steps.append(title, document.createElement("ul"));
+    steps.open = true;
+    item.append(steps);
+  }
+  const list = steps.querySelector("ul");
+  const name = { list_workspace: "Список папки", read_workspace: "Чтение файла" }[event.name] || "Инструмент";
+  const status = { started: "начато", complete: "готово", error: "отклонено", interrupted: "прервано" }[event.status] || event.status;
+  const key = event.name;
+  const previous = list.lastElementChild;
+  const update = event.status !== "started" && previous?.dataset.state === "started" && previous.dataset.key === key;
+  const entry = update ? previous : document.createElement("li");
+  entry.dataset.state = event.status;
+  entry.dataset.key = key;
+  entry.textContent = name + (event.path ? " · " + event.path : "") + " · " + status;
+  if (!update) list.append(entry);
+}
+
+function renderMessage(role, content, status, attachment, tools) {
   const item = document.createElement("li");
   item.className = role === "user" ? "turn user" : "turn";
   const author = document.createElement("strong");
@@ -115,6 +140,7 @@ function renderMessage(role, content, status, attachment) {
     state.textContent = label;
     item.append(state);
   }
+  for (const tool of tools || []) renderTool(item, tool);
   messages.append(item);
   byId("welcome").hidden = true;
   return text;
@@ -125,7 +151,9 @@ function showChat(chat) {
   byId("chat-title").textContent = chat?.title ?? "Новый чат";
   messages.replaceChildren();
   byId("welcome").hidden = Boolean(chat?.messages.length);
-  for (const message of chat?.messages ?? []) renderMessage(message.role, message.content, message.status, message.attachment);
+  for (const message of chat?.messages ?? []) {
+    renderMessage(message.role, message.content, message.status, message.attachment, message.tools);
+  }
   panel.scrollTop = panel.scrollHeight;
   for (const button of list.querySelectorAll("button")) button.removeAttribute("aria-current");
 }
@@ -191,7 +219,7 @@ async function refreshModels() {
   }
 }
 
-async function readStream(response, onDelta) {
+async function readStream(response, onDelta, onTool) {
   const lines = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   try {
@@ -205,6 +233,7 @@ async function readStream(response, onDelta) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
         if (event.type === "delta") onDelta(event.content);
+        if (event.type === "tool") onTool(event);
         if (event.type === "error") throw new Error(event.error);
         if (event.type === "done") return;
       }
@@ -401,26 +430,39 @@ byId("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const content = prompt.value.trim();
   if (!content || !model.value || generation || loadingChat || loadingModels || workspaceUi?.isOperating()) return;
+  const agent = event.submitter === byId("run-agent");
+  if (agent && !workspaceUi?.canGrant()) return;
   const engineModel = model.value;
   const attachment = attachedFile;
   const controller = new AbortController();
   generation = controller;
   updateControls();
-  showNotice("Модель отвечает…");
+  showNotice(agent ? "Запрашиваем разрешение на чтение…" : "Модель отвечает…");
   byId("stop").focus();
   let submitted = false;
   let result = "";
   let failed = false;
+  let workspaceGrant;
   try {
     if (attachment) await workspaceUi.validate(attachment);
-    if (!selected) {
+    const task = { model: engineModel, content, attachment: attachment || undefined };
+    if (agent) {
+      const grant = await workspaceUi.grant(selected, task);
+      if (!grant) {
+        result = "Агентная задача отменена.";
+        return;
+      }
+      if (grant.chat) showChat(grant.chat);
+      workspaceGrant = grant.token;
+      showNotice("Агент выполняет задачу…");
+    } else if (!selected) {
       const created = await request("/api/chats", post({}));
       showChat((await created.json()).chat);
     }
     controller.signal.throwIfAborted();
     if (attachment && attachedFile !== attachment) throw new Error("Выберите файл для вложения снова.");
     const response = await request("/api/chats/" + encodeURIComponent(selected) + "/generate",
-      post({ model: engineModel, content, attachment: attachment || undefined }, controller.signal));
+      post({ ...task, workspaceGrant }, controller.signal));
     submitted = true;
     if (prompt.value.trim() === content) prompt.value = "";
     workspaceUi?.clear();
@@ -431,12 +473,13 @@ byId("composer").addEventListener("submit", async (event) => {
       const follow = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48;
       output.textContent += delta;
       if (follow) panel.scrollTop = panel.scrollHeight;
-    });
+    }, (tool) => renderTool(output.parentElement, tool));
     result = "Ответ сохранён.";
   } catch (error) {
     failed = !controller.signal.aborted;
     result = failed ? error.message : "Генерация остановлена.";
   } finally {
+    if (workspaceGrant && !submitted) await workspaceUi.revoke(workspaceGrant).catch(() => {});
     try {
       if (selected && (submitted || controller.signal.aborted)) {
         showChat(await fetchChat(selected, controller.signal.aborted));

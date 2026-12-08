@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -5,6 +6,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GgufError, localModelName, openGguf, versionedImportName } from './lib/gguf.mjs';
+import { runWorkspaceAgent } from './lib/agent.mjs';
 import { createOllama, OllamaError } from './lib/ollama.mjs';
 import { openStore } from './lib/store.mjs';
 
@@ -13,6 +15,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_INPUT_LENGTH = 32_000;
 const MAX_OUTPUT_LENGTH = 512 * 1024;
 const MAX_ATTACHMENT_BYTES = 16 * 1024;
+const GRANT_LIFETIME = 30_000;
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -109,20 +112,39 @@ function readAttachment(value) {
   return { path, text };
 }
 
-async function generate(req, res, id, state, signal) {
-  const { ollama, store } = state;
-  const value = await readJson(req);
-  const model = value.model;
-  const content = typeof value.content === 'string' ? value.content.trim() : '';
-  const attachment = readAttachment(value.attachment);
+function taskInput(value) {
+  const model = value?.model;
+  const content = typeof value?.content === 'string' ? value.content.trim() : '';
+  const attachment = readAttachment(value?.attachment);
   if (typeof model !== 'string' || !model.trim() || model.length > 256) {
     throw new HttpError(400, 'Выберите модель.');
   }
   if (!content) throw new HttpError(400, 'Введите сообщение.');
   if (content.length > MAX_INPUT_LENGTH) throw new HttpError(413, 'Сообщение слишком длинное.');
+  return { model, content, attachment };
+}
+
+function taskFingerprint({ model, content, attachment }) {
+  return createHash('sha256').update(JSON.stringify([model, content, attachment ?? null])).digest('hex');
+}
+
+async function generate(req, res, id, state, signal) {
+  const { ollama, store } = state;
+  const value = await readJson(req);
+  const task = taskInput(value);
+  const { model, content, attachment } = task;
   if (!store.hasChat(id)) throw new HttpError(404, 'Чат не найден.');
   if (state.generating) throw new HttpError(409, 'Уже выполняется другой запрос.');
   if (res.destroyed) return;
+  let workspace;
+  if (value.workspaceGrant !== undefined) {
+    const grant = state.grants.get(value.workspaceGrant);
+    if (!grant || grant.id !== id || grant.expires <= Date.now() || grant.fingerprint !== taskFingerprint(task)) {
+      throw new HttpError(403, 'Дайте разрешение на чтение рабочей папки для этой задачи.');
+    }
+    state.grants.delete(value.workspaceGrant);
+    workspace = grant.workspace;
+  }
 
   state.generating = true;
   let turn;
@@ -136,12 +158,19 @@ async function generate(req, res, id, state, signal) {
     res.flushHeaders();
 
     let length = 0;
-    for await (const delta of ollama.generate(model, turn.context, signal)) {
+    const output = workspace
+      ? runWorkspaceAgent({ ollama, model, messages: turn.context, workspace, signal })
+      : plainResponse(ollama, model, turn.context, signal);
+    for await (const event of output) {
       signal.throwIfAborted();
-      length += delta.length;
-      if (length > MAX_OUTPUT_LENGTH) throw new OllamaError('Ответ модели превысил допустимый размер.');
-      store.append(turn.assistant, delta);
-      if (!res.write(line({ type: 'delta', content: delta }))) await once(res, 'drain', { signal });
+      if (event.type === 'delta') {
+        length += event.content.length;
+        if (length > MAX_OUTPUT_LENGTH) throw new OllamaError('Ответ модели превысил допустимый размер.');
+        store.append(turn.assistant, event.content);
+      } else if (event.type === 'tool') {
+        store.recordTool(turn.assistant, event);
+      }
+      if (!res.write(line(event))) await once(res, 'drain', { signal });
     }
     signal.throwIfAborted();
     store.finishTurn(id, turn.assistant, 'complete');
@@ -154,6 +183,10 @@ async function generate(req, res, id, state, signal) {
   } finally {
     state.generating = false;
   }
+}
+
+async function* plainResponse(ollama, model, messages, signal) {
+  for await (const content of ollama.generate(model, messages, signal)) yield { type: 'delta', content };
 }
 
 async function route(req, res, state, signal) {
@@ -235,7 +268,7 @@ export async function startHarness({
   accessToken,
 } = {}) {
   const store = openStore(dataDirectory);
-  const state = { store, ollama: createOllama(ollamaPort), accessToken, generating: false };
+  const state = { store, ollama: createOllama(ollamaPort), accessToken, generating: false, grants: new Map() };
   const lifetime = new AbortController();
   const requests = new Set();
   const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, (req, res) => {
@@ -268,6 +301,23 @@ export async function startHarness({
   let pendingImport;
   return {
     origin,
+    grantWorkspace(chatId, workspace, task) {
+      lifetime.signal.throwIfAborted();
+      const fingerprint = taskFingerprint(taskInput(task));
+      const now = Date.now();
+      for (const [token, grant] of state.grants) {
+        if (grant.expires <= now || grant.id === chatId) state.grants.delete(token);
+      }
+      const chat = chatId === null ? store.createChat() : undefined;
+      const id = chat?.id ?? chatId;
+      if (!store.hasChat(id)) throw new Error('Чат не найден.');
+      const token = randomBytes(32).toString('base64url');
+      state.grants.set(token, { id, expires: now + GRANT_LIFETIME, workspace, fingerprint });
+      return { chat, token };
+    },
+    revokeWorkspaceGrant(token) {
+      state.grants.delete(token);
+    },
     async importModel({ filePath, fileIdentity, name, signal, onProgress = () => {} }) {
       const operation = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
       let registering = false;
@@ -310,6 +360,7 @@ export async function startHarness({
     close() {
       shutdown ??= (async () => {
         lifetime.abort();
+        state.grants.clear();
         const closed = new Promise((done) => server.close(done));
         server.closeAllConnections();
         await closed;

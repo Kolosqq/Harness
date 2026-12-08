@@ -13,6 +13,7 @@ const args = basename(executable).toLowerCase() === 'electron.exe' ? [resolve('.
 const artifacts = await mkdtemp(join(tmpdir(), 'harness-desktop-'));
 const workspace = join(artifacts, 'workspace');
 const originalText = 'Local test note. The calibration code is 42719.';
+const agentMarker = 'bronze meadow 92361';
 await mkdir(join(workspace, 'notes'), { recursive: true });
 await writeFile(join(workspace, 'notes', 'fixture.txt'), originalText);
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
@@ -70,11 +71,19 @@ const engine = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
-  for await (const _ of request) {
-    // Drain the incoming chat payload.
-  }
+  const parts = [];
+  for await (const part of request) parts.push(part);
+  const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
   response.setHeader('Content-Type', 'application/x-ndjson');
   resident = true;
+  if (body.tools?.length) {
+    const previousTool = body.messages.at(-1);
+    const message = previousTool.role === 'tool'
+      ? { content: previousTool.content.includes(agentMarker) ? agentMarker : 'Missing source' }
+      : { content: '', tool_calls: [{ function: { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } } }] };
+    response.end(JSON.stringify({ message: { role: 'assistant', ...message }, done: true }) + '\n');
+    return;
+  }
   response.write(JSON.stringify({ message: { content: 'Связь ' }, done: false }) + '\n');
   await delay(200);
   response.end(JSON.stringify({ message: { content: 'подтверждена.' }, done: true }) + '\n');
@@ -137,6 +146,7 @@ async function openWindow() {
       HARNESS_DESKTOP_DEBUG_PORT: String(port),
       HARNESS_DESKTOP_TEST_HIDDEN: '0',
       HARNESS_DESKTOP_TEST_WORKSPACE: workspace,
+      HARNESS_DESKTOP_APPROVE_TEST_AGENT: '1',
       ...(importPath ? { HARNESS_DESKTOP_TEST_GGUF: importPath } : {}),
     },
   });
@@ -263,6 +273,22 @@ try {
   const image = Buffer.from(screenshot.data, 'base64');
   assert.ok(image.readUInt32BE(16) >= 640 && image.readUInt32BE(20) >= 480);
   await writeFile(join(artifacts, 'desktop.png'), image);
+  await writeFile(join(workspace, 'notes', 'agent.txt'), 'The marker phrase is ' + agentMarker + '.');
+  const agentPrompt = 'Call read_workspace with the JSON arguments {"path":"notes/agent.txt"}. After the tool responds, return the marker phrase from its text.';
+  await desktop.evaluate(`
+    document.querySelector('#new-chat').click();
+    const field = document.querySelector('#prompt');
+    field.value = ${JSON.stringify(agentPrompt)};
+    field.dispatchEvent(new Event('input'));
+    document.querySelector('#run-agent').click();
+  `);
+  await until(() => desktop.evaluate(`document.querySelector('#messages li.turn:last-child > p')?.textContent.includes(${JSON.stringify(agentMarker)})`),
+    'The agent did not read and use the marker', realModel ? 1200 : 160);
+  await until(() => desktop.evaluate("document.querySelector('#notice').textContent === 'Ответ сохранён.'"),
+    'The agent task did not finish', realModel ? 1200 : 160);
+  assert.ok(await desktop.evaluate("document.querySelector('.agent-events')?.textContent.includes('notes/agent.txt')"));
+  const agentImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join(artifacts, 'agent.png'), Buffer.from(agentImage.data, 'base64'));
   await desktop.evaluate("document.querySelector('#open-library').click()");
   await until(() => desktop.evaluate("document.querySelector('#library-list').textContent.includes('VRAM')"),
     'The window did not show the loaded model');
@@ -277,11 +303,15 @@ try {
 
   await writeFile(join(workspace, 'notes', 'fixture.txt'), 'Изменено после отправки.');
   desktop = await openWindow();
-  await until(() => desktop.evaluate("document.querySelector('#chat-list button')"),
+  await until(() => desktop.evaluate("document.querySelectorAll('#chat-list button').length === 2"),
     'The app did not restore the chat history after exit');
-  await desktop.evaluate("document.querySelector('#chat-list button').click()");
-  await until(() => desktop.evaluate(`document.querySelector('#messages li:last-child p')?.textContent === ${JSON.stringify(answer)}`),
-    'The app did not restore the response');
+  await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => b.textContent.startsWith('Call read_workspace')).click()");
+  await until(() => desktop.evaluate(`document.querySelector('#messages li.turn:last-child > p')?.textContent.includes(${JSON.stringify(agentMarker)})`),
+    'The app did not restore the agent response');
+  assert.ok(await desktop.evaluate("document.querySelector('.agent-events')?.textContent.includes('notes/agent.txt')"));
+  await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => !b.textContent.startsWith('Call read_workspace')).click()");
+  await until(() => desktop.evaluate("document.querySelector('.attachment-snapshot summary')?.textContent === 'notes/fixture.txt'"),
+    'The app did not restore the attachment history');
   assert.equal(await desktop.evaluate("document.querySelector('.attachment-snapshot summary')?.textContent"), 'notes/fixture.txt');
   assert.equal(await desktop.evaluate("document.querySelector('.attachment-snapshot pre')?.textContent"), originalText);
   console.log('Desktop window, authenticated session, model library, saved history and screenshots: PASS');

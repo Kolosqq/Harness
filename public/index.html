@@ -40,7 +40,10 @@
         <form id="composer" class="column composer">
           <div class="composer-tools">
             <label for="prompt">Сообщение</label>
-            <button id="open-workspace" class="quiet-button" type="button" aria-haspopup="dialog" hidden>Рабочая папка</button>
+            <div class="workspace-actions">
+              <button id="open-workspace" class="quiet-button" type="button" aria-haspopup="dialog" hidden>Рабочая папка</button>
+              <button id="run-agent" class="quiet-button" type="submit" hidden>Запустить агента</button>
+            </div>
           </div>
           <div id="attachment-draft" class="attachment-draft" hidden>
             <span id="attachment-name"></span>

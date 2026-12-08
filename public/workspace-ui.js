@@ -34,6 +34,7 @@ export function setupWorkspace(onAttachment, onAvailability) {
 
   function controls() {
     picker.disabled = busy || operating;
+    byId("run-agent").hidden = !root;
     byId("remove-attachment").disabled = busy || operating;
     byId("close-workspace").disabled = operating;
     choose.disabled = operating;
@@ -61,8 +62,8 @@ export function setupWorkspace(onAttachment, onAvailability) {
     setAttachment(null);
   }
 
-  async function call(action, path) {
-    const result = await native[action](path);
+  async function call(action, ...params) {
+    const result = await native[action](...params);
     if (result.revoked) reset();
     if (result.error) throw new Error(result.error);
     return result.value;
@@ -156,6 +157,9 @@ export function setupWorkspace(onAttachment, onAvailability) {
       controls();
     },
     isOperating: () => operating,
+    canGrant: () => Boolean(root) && !operating,
+    grant: (chatId, task) => call("grant", chatId, task),
+    revoke: (token) => call("revoke", token),
     async validate(file) {
       if (operating || !root || draftFile !== file) throw new Error("Выберите файл для вложения снова.");
       const result = await call("list", "");

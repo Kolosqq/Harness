@@ -273,7 +273,7 @@ function launch() {
     if (quitting) return;
     window = createWindow(harness.origin, isolated, { debug, hidden });
     disposeModelBridge = installModelBridge(window, harness, debug);
-    disposeWorkspaceBridge = installWorkspaceBridge(window, harness.origin, debug);
+    disposeWorkspaceBridge = installWorkspaceBridge(window, harness, debug);
     let closing = false;
     window.on('close', () => {
       closing = true;

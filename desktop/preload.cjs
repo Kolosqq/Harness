@@ -27,6 +27,8 @@ if (process.isMainFrame) {
     choose: () => ipcRenderer.invoke('harness:workspace:choose'),
     list: (path) => ipcRenderer.invoke('harness:workspace:list', path),
     read: (path) => ipcRenderer.invoke('harness:workspace:read', path),
+    grant: (chatId, task) => ipcRenderer.invoke('harness:workspace:grant', chatId, task),
+    revoke: (token) => ipcRenderer.invoke('harness:workspace:revoke-grant', token),
     disconnect: () => ipcRenderer.invoke('harness:workspace:disconnect'),
   });
 }
