@@ -1,4 +1,5 @@
 import { dialog, ipcMain } from 'electron';
+import { MAX_NEW_FILE_CHARACTERS } from '../lib/agent.mjs';
 import { openWorkspace, WorkspaceError } from '../lib/workspace.mjs';
 
 function visibleFragment(value) {
@@ -111,7 +112,7 @@ export function installWorkspaceBridge(window, harness, debug) {
           type: 'question',
           title: 'Чтение рабочей папки',
           message: `Разрешить агенту читать файлы в папке «${selected.name}» для этой задачи?`,
-          detail: `Папка: ${selectedPath}\nМодель: ${task.model}\nЗапрос: ${task.content.slice(0, 400)}${task.content.length > 400 ? '…' : ''}${attachment ? '\nВложение: ' + attachment : ''}\n\nРазрешение закончится вместе с задачей. Каждая правка требует отдельного подтверждения.`,
+          detail: `Папка: ${selectedPath}\nМодель: ${task.model}\nЗапрос: ${task.content.slice(0, 400)}${task.content.length > 400 ? '…' : ''}${attachment ? '\nВложение: ' + attachment : ''}\n\nРазрешение закончится вместе с задачей. Каждая запись требует отдельного подтверждения.`,
           buttons: ['Разрешить чтение', 'Отмена'],
           defaultId: 1,
           cancelId: 1,
@@ -126,6 +127,28 @@ export function installWorkspaceBridge(window, harness, debug) {
         validate();
         return result;
       };
+      const confirmWrite = async (plan, { title, message, details, button }, signal) => {
+        validate();
+        signal?.throwIfAborted();
+        const testDecision = debug ? process.env.HARNESS_DESKTOP_APPROVE_TEST_EDIT : undefined;
+        const approved = testDecision === '1' || testDecision === '0'
+          ? testDecision === '1'
+          : (await dialog.showMessageBox(window, {
+            type: 'question',
+            title,
+            message,
+            detail: `Папка: ${visibleFragment(selectedPath)}\nФайл: ${visibleFragment(plan.path)}\n\n${details}`,
+            buttons: [button, 'Отклонить'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+            signal,
+          })).response === 0;
+        if (!approved) throw Object.assign(new WorkspaceError('Пользователь отклонил запись.'), { writeDeclined: true });
+        validate();
+        signal?.throwIfAborted();
+        return plan.apply({ signal, beforeCommit: validate });
+      };
       const edit = async (path, before, after, signal) => {
         validate();
         signal?.throwIfAborted();
@@ -134,29 +157,29 @@ export function installWorkspaceBridge(window, harness, debug) {
           throw new WorkspaceError('Предложите замену длиной до 240 символов на фрагмент.');
         }
         const plan = await selected.planEdit(path, before, after);
+        return confirmWrite(plan, {
+          title: 'Применение правки',
+          message: 'Применить замену в выбранном файле?',
+          details: `Было: ${visibleFragment(plan.before)}\n\nСтанет: ${visibleFragment(plan.after)}`,
+          button: 'Применить правку',
+        }, signal);
+      };
+      const create = async (path, text, signal) => {
         validate();
         signal?.throwIfAborted();
-        const testDecision = debug ? process.env.HARNESS_DESKTOP_APPROVE_TEST_EDIT : undefined;
-        const approved = testDecision === '1' || testDecision === '0'
-          ? testDecision === '1'
-          : (await dialog.showMessageBox(window, {
-            type: 'question',
-            title: 'Применение правки',
-            message: 'Применить замену в выбранном файле?',
-            detail: `Папка: ${visibleFragment(selectedPath)}\nФайл: ${visibleFragment(plan.path)}\n\nБыло: ${visibleFragment(plan.before)}\n\nСтанет: ${visibleFragment(plan.after)}`,
-            buttons: ['Применить правку', 'Отклонить'],
-            defaultId: 1,
-            cancelId: 1,
-            noLink: true,
-            signal,
-          })).response === 0;
-        if (!approved) throw Object.assign(new WorkspaceError('Пользователь отклонил правку.'), { editDeclined: true });
-        validate();
-        signal?.throwIfAborted();
-        await plan.apply({ signal, beforeCommit: validate });
+        if (typeof text !== 'string' || text.length > MAX_NEW_FILE_CHARACTERS) {
+          throw new WorkspaceError(`Содержимое нового файла должно быть не длиннее ${MAX_NEW_FILE_CHARACTERS} символов.`);
+        }
+        const plan = await selected.planCreate(path, text);
+        return confirmWrite(plan, {
+          title: 'Создание файла',
+          message: 'Создать новый файл с этим содержимым?',
+          details: `Содержимое: ${visibleFragment(plan.text)}`,
+          button: 'Создать файл',
+        }, signal);
       };
       if (unspentToken) harness.revokeWorkspaceGrant(unspentToken);
-      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read'), edit }, task);
+      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read'), edit, create }, task);
       unspentToken = grant.token;
       return grant;
     } finally {

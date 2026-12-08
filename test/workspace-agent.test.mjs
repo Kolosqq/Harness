@@ -163,7 +163,7 @@ test('records a confirmed edit and leaves the file intact after a refusal', asyn
   let decisions = 0;
   const edit = async (path, before, after, signal) => {
     decisions++;
-    if (decisions === 1) throw Object.assign(new WorkspaceError('Пользователь отклонил правку.'), { editDeclined: true });
+    if (decisions === 1) throw Object.assign(new WorkspaceError('Пользователь отклонил правку.'), { writeDeclined: true });
     const plan = await workspace.planEdit(path, before, after);
     await plan.apply({ signal });
   };
@@ -175,4 +175,29 @@ test('records a confirmed edit and leaves the file intact after a refusal', asyn
   const applied = await events(await generate(id, grant()));
   assert.ok(applied.some((event) => event.name === 'edit_workspace' && event.path === 'note.txt' && event.status === 'complete'));
   assert.equal(await readFile(filePath, 'utf8'), 'The marker is cedar-lake-517.');
+});
+
+test('creates only with a write capability and cannot use creation to replace an existing file', async (t) => {
+  const request = { path: 'new.txt', text: 'New note\n' };
+  const { core, workspace, createChat, generate } = await fixture(t, ({ messages }) =>
+    messages.at(-1).role === 'tool' ? { content: 'Reported.' } : {
+      tool_calls: [{ function: { name: 'create_workspace_file', arguments: request } }],
+    });
+  const id = await createChat();
+  const readOnly = core.grantWorkspace(id, workspace, task).token;
+  const denied = await events(await generate(id, readOnly));
+  assert.ok(denied.some((event) => event.type === 'tool' && event.status === 'error'));
+  await assert.rejects(() => workspace.read('new.txt'));
+  const create = async (path, text, signal) => {
+    const plan = await workspace.planCreate(path, text);
+    await plan.apply({ signal });
+  };
+  const grant = () => core.grantWorkspace(id, { ...workspace, create }, task).token;
+  const applied = await events(await generate(id, grant()));
+  assert.ok(applied.some((event) => event.name === 'create_workspace_file' && event.path === 'new.txt' && event.status === 'complete'));
+  assert.equal((await workspace.read('new.txt')).text, request.text);
+  request.text = 'Do not replace the first version.';
+  const conflict = await events(await generate(id, grant()));
+  assert.ok(conflict.some((event) => event.name === 'create_workspace_file' && event.status === 'error'));
+  assert.equal((await workspace.read('new.txt')).text, 'New note\n');
 });

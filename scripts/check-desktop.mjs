@@ -18,6 +18,8 @@ const declineEdit = process.env.HARNESS_DESKTOP_TEST_DECLINE === '1';
 const editFile = join(workspace, 'notes', 'edit.txt');
 const oldFragment = 'release = "draft"';
 const newFragment = 'release = "ready"';
+const createdPath = 'notes/new.txt';
+const createdText = 'Created by the local agent.';
 await mkdir(join(workspace, 'notes'), { recursive: true });
 await writeFile(join(workspace, 'notes', 'fixture.txt'), originalText);
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
@@ -82,14 +84,18 @@ const engine = createServer(async (request, response) => {
   resident = true;
   if (body.tools?.length) {
     const previousTool = body.messages.at(-1);
-    const edit = body.messages.filter(({ role }) => role === 'user').at(-1)?.content?.startsWith('Call edit_workspace');
-    const message = edit ? (previousTool.role === 'tool'
-      ? { content: JSON.parse(previousTool.content).applied ? 'Edit applied.' : 'Edit declined.' }
-      : { content: '', tool_calls: [{ function: { name: 'edit_workspace',
-        arguments: { path: 'notes/edit.txt', before: oldFragment, after: newFragment } } }] })
-      : previousTool.role === 'tool'
-      ? { content: previousTool.content.includes(agentMarker) ? agentMarker : 'Missing source' }
-      : { content: '', tool_calls: [{ function: { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } } }] };
+    const userTask = body.messages.filter(({ role }) => role === 'user').at(-1)?.content ?? '';
+    const tool = userTask.startsWith('Call edit_workspace')
+      ? { name: 'edit_workspace', arguments: { path: 'notes/edit.txt', before: oldFragment, after: newFragment } }
+      : userTask.startsWith('Call create_workspace_file')
+        ? { name: 'create_workspace_file', arguments: { path: createdPath, text: createdText } }
+        : { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } };
+    let message = { content: '', tool_calls: [{ function: tool }] };
+    if (previousTool.role === 'tool') {
+      const result = JSON.parse(previousTool.content);
+      message = { content: tool.name === 'read_workspace' ? (result.text?.includes(agentMarker) ? agentMarker : 'Missing source')
+        : (result.applied || result.created ? 'Write confirmed.' : 'Write declined.') };
+    }
     response.end(JSON.stringify({ message: { role: 'assistant', ...message }, done: true }) + '\n');
     return;
   }
@@ -300,6 +306,7 @@ try {
   const agentImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
   await writeFile(join(artifacts, 'agent.png'), Buffer.from(agentImage.data, 'base64'));
   const checkEdit = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_EDIT === '1';
+  const checkCreate = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_CREATE === '1';
   if (checkEdit) {
     await writeFile(editFile, oldFragment + '\n');
     const editPrompt = 'Call edit_workspace with the JSON arguments '
@@ -322,6 +329,28 @@ try {
     const editImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(artifacts, 'edit.png'), Buffer.from(editImage.data, 'base64'));
   }
+  if (checkCreate) {
+    const createPrompt = 'Call create_workspace_file with the JSON arguments '
+      + JSON.stringify({ path: createdPath, text: createdText })
+      + '. Report whether the file was created.';
+    await desktop.evaluate(`
+      document.querySelector('#new-chat').click();
+      const creationField = document.querySelector('#prompt');
+      creationField.value = ${JSON.stringify(createPrompt)};
+      creationField.dispatchEvent(new Event('input'));
+      document.querySelector('#run-agent').click();
+    `);
+    await until(() => desktop.evaluate(declineEdit
+      ? "document.querySelector('.agent-events')?.textContent.includes('отклонено')"
+      : "document.querySelector('.agent-events')?.textContent.includes('notes/new.txt')"),
+    'The expected creation outcome was not shown');
+    await until(() => desktop.evaluate("document.querySelector('#notice').textContent === 'Ответ сохранён.'"),
+      'The creation task did not finish');
+    if (declineEdit) await assert.rejects(() => readFile(join(workspace, createdPath)), { code: 'ENOENT' });
+    else assert.equal(await readFile(join(workspace, createdPath), 'utf8'), createdText);
+    const creationImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, 'create.png'), Buffer.from(creationImage.data, 'base64'));
+  }
   await desktop.evaluate("document.querySelector('#open-library').click()");
   await until(() => desktop.evaluate("document.querySelector('#library-list').textContent.includes('VRAM')"),
     'The window did not show the loaded model');
@@ -336,7 +365,7 @@ try {
 
   await writeFile(join(workspace, 'notes', 'fixture.txt'), 'Изменено после отправки.');
   desktop = await openWindow();
-  await until(() => desktop.evaluate(`document.querySelectorAll('#chat-list button').length === ${checkEdit ? 3 : 2}`),
+  await until(() => desktop.evaluate(`document.querySelectorAll('#chat-list button').length === ${2 + Number(checkEdit) + Number(checkCreate)}`),
     'The app did not restore the chat history after exit');
   await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => b.textContent.startsWith('Call read_workspace')).click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li.turn:last-child > p')?.textContent.includes(${JSON.stringify(agentMarker)})`),

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GgufError, localModelName, openGguf, versionedImportName } from './lib/gguf.mjs';
-import { runWorkspaceAgent } from './lib/agent.mjs';
+import { isWorkspaceWrite, runWorkspaceAgent } from './lib/agent.mjs';
 import { createOllama, OllamaError } from './lib/ollama.mjs';
 import { openStore } from './lib/store.mjs';
 
@@ -162,7 +162,7 @@ async function generate(req, res, id, state, signal) {
       ? runWorkspaceAgent({ ollama, model, messages: turn.context, workspace, signal })
       : plainResponse(ollama, model, turn.context, signal);
     for await (const event of output) {
-      const committedEdit = event.type === 'tool' && event.name === 'edit_workspace' && event.status === 'complete';
+      const committedEdit = event.type === 'tool' && isWorkspaceWrite(event.name) && event.status === 'complete';
       if (event.type === 'tool' && (committedEdit || !signal.aborted)) store.recordTool(turn.assistant, event);
       signal.throwIfAborted();
       if (event.type === 'delta') {
