@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -23,8 +23,9 @@ const invocation = String.raw`
 `;
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'harness-update-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const temporary = await mkdtemp(join(tmpdir(), 'harness-update-test-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const root = await realpath(temporary);
   const app = join(root, 'Тестовая установка Harness');
   const scripts = join(app, 'scripts');
   const plugin = join(app, 'opencode');
@@ -185,6 +186,18 @@ async function findMakeNsis() {
   return candidate && join(candidate.parentPath, candidate.name);
 }
 
+async function waitForMarker(path) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try {
+      if (await readFile(path, 'utf8') === 'started') return;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await setTimeout(100);
+  }
+  assert.fail(`The NSIS fixture did not signal readiness at ${path}`);
+}
+
 test('Harness updates an isolated Windows installation with verified NSIS and keeps its profile', { skip: !windows }, async (t) => {
   const makeNsis = await findMakeNsis();
   if (!makeNsis) return t.skip('Set HARNESS_TEST_MAKENSIS to run the NSIS installation test.');
@@ -220,31 +233,38 @@ SectionEnd
   await context.manifest(await readFile(context.installer));
 
   const busyExe = join(context.app, 'busy.exe');
-  await copyFile(join(process.env.SystemRoot, 'System32', 'cmd.exe'), busyExe);
-  const busy = spawn(busyExe, ['/d', '/k'], { windowsHide: true });
-  await once(busy, 'spawn');
+  const busyScript = join(context.root, 'busy.nsi');
+  await writeFile(busyScript, String.raw`
+Unicode true
+Name 'Harness busy process test'
+OutFile '${busyExe}'
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  FileOpen $0 '$EXEDIR\busy-ready' w
+  FileWrite $0 'started'
+  FileClose $0
+  Sleep 30000
+SectionEnd
+`);
+  execFileSync(makeNsis, ['/V1', '/INPUTCHARSET', 'UTF8', busyScript], { cwd: context.root, windowsHide: true });
+  const busy = spawn(busyExe, { windowsHide: true, stdio: 'ignore' });
+  const busyExited = once(busy, 'exit');
   try {
+    await Promise.race([
+      waitForMarker(join(context.app, 'busy-ready')),
+      busyExited.then(() => assert.fail('The busy fixture exited before reporting readiness')),
+    ]);
     await assert.rejects(context.invoke('Install'), /Закройте запущенный Harness/);
   } finally {
-    busy.kill();
-    await once(busy, 'exit');
+    if (busy.pid && busy.exitCode === null && busy.signalCode === null) busy.kill();
+    await busyExited;
   }
 
   const install = context.invoke('Install', { expectedVersion: '0.10.0' });
   await Promise.race([
     install.then(() => assert.fail('Installer finished before the concurrent check ran')),
-    (async () => {
-      for (let attempt = 0; attempt < 80; attempt++) {
-        try {
-          await readFile(join(context.app, 'update-in-progress'));
-          return;
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-        await setTimeout(100);
-      }
-      assert.fail('The NSIS fixture did not start');
-    })(),
+    waitForMarker(join(context.app, 'update-in-progress')),
   ]);
   assert.deepEqual(await context.invoke('Check'), { Status: 'Busy' });
   assert.deepEqual(await install, { Status: 'Installed', CurrentVersion: '0.9.0', ReleaseVersion: '0.10.0' });

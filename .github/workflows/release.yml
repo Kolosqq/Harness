@@ -44,10 +44,16 @@ jobs:
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix opencode ci
-      - name: Test and build
+      - name: Test
         run: |
+          $workspace = node -p "require('node:fs').realpathSync(process.env.GITHUB_WORKSPACE)"
+          $fixture = Join-Path (Split-Path -Parent $workspace) 'harness-test-temp'
+          New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+          $env:TEMP = $fixture
+          $env:TMP = $fixture
           node --test --test-concurrency=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build installer
+        run: |
           npm --prefix opencode run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/build-opencode-installer.ps1 -GitHubRepository $env:GITHUB_REPOSITORY
