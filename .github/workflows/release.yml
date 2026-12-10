@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: harness-stable-release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: windows-2025
@@ -71,4 +75,4 @@ jobs:
               browser_download_url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$name"
             })
           } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
-          gh release create $env:GITHUB_REF_NAME $installer $manifest --verify-tag --latest --generate-notes --title "Harness $version"
+          gh release create $env:GITHUB_REF_NAME $installer $manifest --verify-tag --generate-notes --title "Harness $version"
