@@ -201,3 +201,26 @@ test('creates only with a write capability and cannot use creation to replace an
   assert.ok(conflict.some((event) => event.name === 'create_workspace_file' && event.status === 'error'));
   assert.equal((await workspace.read('new.txt')).text, 'New note\n');
 });
+
+test('runs a project check by the registered ID and records a failed check result', async (t) => {
+  let requested = 'arbitrary-check';
+  let runs = 0;
+  const { core, workspace, createChat, generate } = await fixture(t, ({ messages }) =>
+    messages.at(-1).role === 'tool' ? { content: 'Reported.' } : {
+      tool_calls: [{ function: { name: 'run_project_check', arguments: { id: requested } } }],
+    });
+  const projectChecks = {
+    available: true,
+    list() { return [{ id: 'syntax', kind: 'javascript_syntax', path: 'note.txt' }]; },
+    async run() { runs++; return { ok: false, diagnostics: [{ line: 1, column: 7 }] }; },
+  };
+  const id = await createChat();
+  const grant = () => core.grantWorkspace(id, { ...workspace, projectChecks }, task).token;
+  const denied = await events(await generate(id, grant()));
+  assert.ok(denied.some((event) => event.name === 'run_project_check' && event.status === 'error'));
+  assert.equal(runs, 0);
+  requested = 'syntax';
+  const checked = await events(await generate(id, grant()));
+  assert.ok(checked.some((event) => event.name === 'run_project_check' && event.path === 'note.txt' && event.status === 'check_failed'));
+  assert.equal(runs, 1);
+});

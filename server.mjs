@@ -162,7 +162,8 @@ async function generate(req, res, id, state, signal) {
       ? runWorkspaceAgent({ ollama, model, messages: turn.context, workspace, signal })
       : plainResponse(ollama, model, turn.context, signal);
     for await (const event of output) {
-      const committedEdit = event.type === 'tool' && isWorkspaceWrite(event.name) && event.status === 'complete';
+      const committedEdit = event.type === 'tool' && isWorkspaceWrite(event.name)
+        && (event.status === 'complete' || event.status === 'complete_cleanup_pending');
       if (event.type === 'tool' && (committedEdit || !signal.aborted)) store.recordTool(turn.assistant, event);
       signal.throwIfAborted();
       if (event.type === 'delta') {

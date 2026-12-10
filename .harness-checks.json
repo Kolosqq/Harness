@@ -1,0 +1,7 @@
+{
+  "checks": [
+    { "id": "renderer-syntax", "kind": "javascript_syntax", "path": "public/app.js" },
+    { "id": "server-syntax", "kind": "javascript_syntax", "path": "server.mjs" },
+    { "id": "package-json", "kind": "json_syntax", "path": "package.json" }
+  ]
+}

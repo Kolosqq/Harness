@@ -22,6 +22,10 @@ const createdPath = 'notes/new.txt';
 const createdText = 'Created by the local agent.';
 await mkdir(join(workspace, 'notes'), { recursive: true });
 await writeFile(join(workspace, 'notes', 'fixture.txt'), originalText);
+await writeFile(join(workspace, 'syntax-fixture.cjs'), 'throw new Error("This code must never run.");\n');
+await writeFile(join(workspace, '.harness-checks.json'), JSON.stringify({
+  checks: [{ id: 'fixture-syntax', kind: 'javascript_syntax', path: 'syntax-fixture.cjs' }],
+}));
 const realModel = process.env.HARNESS_DESKTOP_TEST_MODEL;
 const model = realModel || 'desktop-test';
 let actualModel = model;
@@ -89,12 +93,15 @@ const engine = createServer(async (request, response) => {
       ? { name: 'edit_workspace', arguments: { path: 'notes/edit.txt', before: oldFragment, after: newFragment } }
       : userTask.startsWith('Call create_workspace_file')
         ? { name: 'create_workspace_file', arguments: { path: createdPath, text: createdText } }
-        : { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } };
+        : userTask.startsWith('Call run_project_check')
+          ? { name: 'run_project_check', arguments: { id: 'fixture-syntax' } }
+          : { name: 'read_workspace', arguments: { path: 'notes/agent.txt' } };
     let message = { content: '', tool_calls: [{ function: tool }] };
     if (previousTool.role === 'tool') {
       const result = JSON.parse(previousTool.content);
-      message = { content: tool.name === 'read_workspace' ? (result.text?.includes(agentMarker) ? agentMarker : 'Missing source')
-        : (result.applied || result.created ? 'Write confirmed.' : 'Write declined.') };
+      if (tool.name === 'read_workspace') message = { content: result.text?.includes(agentMarker) ? agentMarker : 'Missing source' };
+      else if (tool.name === 'run_project_check') message = { content: result.ok ? 'Syntax passed.' : 'Syntax failed.' };
+      else message = { content: result.applied || result.created ? 'Write confirmed.' : 'Write declined.' };
     }
     response.end(JSON.stringify({ message: { role: 'assistant', ...message }, done: true }) + '\n');
     return;
@@ -307,6 +314,7 @@ try {
   await writeFile(join(artifacts, 'agent.png'), Buffer.from(agentImage.data, 'base64'));
   const checkEdit = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_EDIT === '1';
   const checkCreate = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_CREATE === '1';
+  const checkProject = !realModel || process.env.HARNESS_DESKTOP_TEST_REAL_CHECK === '1';
   if (checkEdit) {
     await writeFile(editFile, oldFragment + '\n');
     const editPrompt = 'Call edit_workspace with the JSON arguments '
@@ -351,6 +359,21 @@ try {
     const creationImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(artifacts, 'create.png'), Buffer.from(creationImage.data, 'base64'));
   }
+  if (checkProject) {
+    await desktop.evaluate(`
+      document.querySelector('#new-chat').click();
+      const checkField = document.querySelector('#prompt');
+      checkField.value = 'Call run_project_check with the JSON arguments {"id":"fixture-syntax"}. Report whether syntax passed.';
+      checkField.dispatchEvent(new Event('input'));
+      document.querySelector('#run-agent').click();
+    `);
+    await until(() => desktop.evaluate("document.querySelector('.agent-events')?.textContent.includes('syntax-fixture.cjs · готово')"),
+      'The registered syntax check did not run');
+    await until(() => desktop.evaluate("document.querySelector('#notice').textContent === 'Ответ сохранён.'"),
+      'The check task did not finish');
+    const checkImage = await desktop.call('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(artifacts, 'check.png'), Buffer.from(checkImage.data, 'base64'));
+  }
   await desktop.evaluate("document.querySelector('#open-library').click()");
   await until(() => desktop.evaluate("document.querySelector('#library-list').textContent.includes('VRAM')"),
     'The window did not show the loaded model');
@@ -365,7 +388,7 @@ try {
 
   await writeFile(join(workspace, 'notes', 'fixture.txt'), 'Изменено после отправки.');
   desktop = await openWindow();
-  await until(() => desktop.evaluate(`document.querySelectorAll('#chat-list button').length === ${2 + Number(checkEdit) + Number(checkCreate)}`),
+  await until(() => desktop.evaluate(`document.querySelectorAll('#chat-list button').length === ${2 + Number(checkEdit) + Number(checkCreate) + Number(checkProject)}`),
     'The app did not restore the chat history after exit');
   await desktop.evaluate("[...document.querySelectorAll('#chat-list button')].find(b => b.textContent.startsWith('Call read_workspace')).click()");
   await until(() => desktop.evaluate(`document.querySelector('#messages li.turn:last-child > p')?.textContent.includes(${JSON.stringify(agentMarker)})`),

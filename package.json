@@ -1,13 +1,15 @@
 {
   "name": "harness",
   "productName": "Harness",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Локальный чат Harness для Windows",
   "main": "desktop/main.mjs",
   "scripts": {
-    "desktop": "electron .",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "desktop": "pwsh -NoProfile -File scripts/start-opencode.ps1",
+    "dist:win": "npm --prefix opencode run build && pwsh -NoProfile -File scripts/build-opencode-installer.ps1",
+    "desktop:legacy": "electron .",
+    "dist:win:legacy": "electron-builder --win nsis --x64 --publish never",
     "test": "node --test"
   },
   "engines": {
@@ -52,5 +54,8 @@
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": false
     }
+  },
+  "dependencies": {
+    "acorn": "8.15.0"
   }
 }

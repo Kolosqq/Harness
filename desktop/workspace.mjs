@@ -1,5 +1,6 @@
 import { dialog, ipcMain } from 'electron';
 import { MAX_NEW_FILE_CHARACTERS } from '../lib/agent.mjs';
+import { loadProjectChecks } from '../lib/project-checks.mjs';
 import { openWorkspace, WorkspaceError } from '../lib/workspace.mjs';
 
 function visibleFragment(value) {
@@ -178,8 +179,31 @@ export function installWorkspaceBridge(window, harness, debug) {
           button: 'Создать файл',
         }, signal);
       };
+      let projectChecks;
+      try {
+        const configured = await loadProjectChecks(selected);
+        projectChecks = {
+          available: configured.checks.length > 0,
+          list() {
+            validate();
+            return configured.checks;
+          },
+          async run(id, signal) {
+            validate();
+            try {
+              return await configured.run(id, signal);
+            } finally {
+              validate();
+            }
+          },
+        };
+      } catch (error) {
+        if (!(error instanceof WorkspaceError) || error.revoked) throw error;
+      }
+      validate();
+      if (!trusted(event)) return null;
       if (unspentToken) harness.revokeWorkspaceGrant(unspentToken);
-      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read'), edit, create }, task);
+      const grant = harness.grantWorkspace(chatId, { list: run('list'), read: run('read'), edit, create, projectChecks }, task);
       unspentToken = grant.token;
       return grant;
     } finally {

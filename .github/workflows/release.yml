@@ -1,0 +1,74 @@
+name: Harness Windows release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Verify release version
+        run: |
+          $version = (Get-Content -LiteralPath opencode/package.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'The Git tag must match the stable version in opencode/package.json.'
+          }
+      - name: Install build dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis -PathType Leaf)) { throw 'NSIS was not installed.' }
+          (Split-Path -Parent $nsis) >> $env:GITHUB_PATH
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix opencode ci
+      - name: Test and build
+        run: |
+          node --test --test-concurrency=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix opencode run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build-opencode-installer.ps1 -GitHubRepository $env:GITHUB_REPOSITORY
+      - name: Publish verified installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $name = "Harness-OpenCode-Setup-$version-x64.exe"
+          $installer = "dist/$name"
+          $manifest = 'dist/Harness-OpenCode.update-release.json'
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          & $sevenZip t -bd $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{
+            draft = $false
+            prerelease = $false
+            tag_name = $env:GITHUB_REF_NAME
+            assets = @(@{
+              name = $name
+              size = (Get-Item -LiteralPath $installer).Length
+              state = 'uploaded'
+              digest = "sha256:$sha256"
+              browser_download_url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$name"
+            })
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+          gh release create $env:GITHUB_REF_NAME $installer $manifest --verify-tag --latest --generate-notes --title "Harness $version"

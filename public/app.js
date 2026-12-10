@@ -105,8 +105,9 @@ function renderTool(item, event) {
   }
   const list = steps.querySelector("ul");
   const name = { list_workspace: "Список папки", read_workspace: "Чтение файла", edit_workspace: "Правка файла",
-    create_workspace_file: "Создание файла" }[event.name] || "Инструмент";
-  const status = { started: "начато", complete: "готово", error: "отклонено", interrupted: "прервано" }[event.status] || event.status;
+    create_workspace_file: "Создание файла", list_project_checks: "Список проверок", run_project_check: "Проверка файла" }[event.name] || "Инструмент";
+  const status = { started: "начато", complete: "готово", error: "отклонено", interrupted: "прервано",
+    check_failed: "найдены ошибки", complete_cleanup_pending: "создано, временная копия осталась" }[event.status] || event.status;
   const key = event.name;
   const previous = list.lastElementChild;
   const update = event.status !== "started" && previous?.dataset.state === "started" && previous.dataset.key === key;
