@@ -7,6 +7,8 @@ const ImageSearch = S.Literals(['auto', 'always', 'off']);
 const ImageReference = S.Struct({ title: S.String, url: S.String });
 const Rect = S.Tuple([S.Number, S.Number, S.Number, S.Number]);
 const CatalogueItem = S.Struct({ name: S.String, label: S.String, description: S.String, sizeBytes: S.Number });
+const ProjectFile = S.Struct({ id: S.String, name: S.String, size: S.Number });
+const Project = S.Struct({ id: S.String, name: S.String, instructions: S.String, files: S.Array(ProjectFile) });
 
 export const Local = Ipc.define({
   id: 'harness-local.runtime',
@@ -15,6 +17,12 @@ export const Local = Ipc.define({
     progress: S.optional(S.Struct({ phase: S.String, percent: S.optional(S.Number) })),
   }),
   methods: {
+    projects: { output: S.Struct({ projects: S.Array(Project), assignments: S.Array(S.Struct({ session: S.String, project: S.String })) }) },
+    saveProject: { input: S.Struct({ id: S.optional(S.String), name: S.String, instructions: S.String }), output: Project },
+    assignProject: { input: S.Struct({ session: S.String, project: S.optional(S.String) }) },
+    attachProjectFile: { input: S.String },
+    removeProjectFile: { input: S.Struct({ project: S.String, file: S.String }) },
+    removeProject: { input: S.String },
     models: { output: S.Struct({
       catalogue: S.Array(CatalogueItem),
       installed: S.Array(S.Struct({ name: S.String, loaded: S.NullOr(S.Boolean), sizeBytes: S.NullOr(S.Number) })),

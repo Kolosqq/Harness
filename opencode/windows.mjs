@@ -1,5 +1,6 @@
 import { createWindowsNative } from './windows-native.mjs';
 import { installChatPolicy } from './chat-policy.mjs';
+import { installProjectContext } from './project-context.mjs';
 
 const MAX_SESSIONS = 32;
 const SNAPSHOT_MS = 5 * 60_000;
@@ -119,7 +120,10 @@ export default {
   ...windows,
   async setup(ctx) {
     const profile = process.env.HARNESS_OPENCODE_PROFILE;
-    if (profile) await installChatPolicy(ctx, profile);
+    if (profile) {
+      await installChatPolicy(ctx, profile);
+      await installProjectContext(ctx, profile);
+    }
     return windows.setup(ctx);
   },
 };

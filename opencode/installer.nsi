@@ -25,6 +25,7 @@ Section "Harness"
   IfFileExists "$INSTDIR\scripts\*.*" conflicting 0
   IfFileExists "$INSTDIR\opencode\*.*" conflicting 0
   IfFileExists "$INSTDIR\opencode-desktop\*.*" conflicting 0
+  IfFileExists "$INSTDIR\Harness.exe" conflicting 0
   IfFileExists "$INSTDIR\Uninstall.exe" conflicting owned
   conflicting:
     MessageBox MB_OK|MB_ICONSTOP "Выбранная папка уже используется. Укажите пустую папку для установки Harness."
@@ -38,15 +39,15 @@ Section "Harness"
   File /r "${HARNESS_DESKTOP}\*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$SMPROGRAMS\Harness (OpenCode).lnk" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\scripts\launch-harness.ps1"' "$INSTDIR\harness.ico"
-  CreateShortCut "$DESKTOP\Harness (OpenCode).lnk" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$INSTDIR\scripts\launch-harness.ps1"' "$INSTDIR\harness.ico"
+  CreateShortCut "$SMPROGRAMS\Harness (OpenCode).lnk" "$INSTDIR\Harness.exe" "" "$INSTDIR\harness.ico"
+  CreateShortCut "$DESKTOP\Harness (OpenCode).lnk" "$INSTDIR\Harness.exe" "" "$INSTDIR\harness.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\HarnessOpenCode" "DisplayName" "Harness"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\HarnessOpenCode" "DisplayVersion" "${HARNESS_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\HarnessOpenCode" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 
 Function StartHarness
-  ExecShell "open" "$SMPROGRAMS\Harness (OpenCode).lnk"
+  ExecShell "open" "$INSTDIR\Harness.exe"
 FunctionEnd
 
 Section "Uninstall"
@@ -58,6 +59,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\opencode"
   RMDir /r "$INSTDIR\scripts"
   RMDir /r "$INSTDIR\opencode-desktop"
+  Delete "$INSTDIR\Harness.exe"
   Delete "$INSTDIR\harness.ico"
   Delete "$INSTDIR\Harness-OpenCode.update.json"
   Delete "$INSTDIR\Harness-OpenCode.install"

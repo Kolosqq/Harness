@@ -9,20 +9,40 @@ import { editImage } from '../lib/image-editor.mjs';
 import { discoverReferences, writeImagePrompt } from '../lib/image-references.mjs';
 import { createModeControl } from '../opencode/mode-control.mjs';
 
-test('the native picker adds Images and preserves Chat and Agent selection', () => {
+test('the native picker separates generation and editing and preserves Chat and Agent selection', () => {
   let selected = 'Чат';
-  let image = false;
+  let image = '';
   const controls = createModeControl({
-    isAvailable: () => true, isImageMode: () => image, openImages: () => { image = true; }, closeImages: () => { image = false; },
+    isAvailable: () => true, mode: () => image, setMode: (mode) => { image = mode; },
   });
   const base = { current: () => selected, options: () => ['Чат', 'Агент', 'plan'].map((id) => ({ id })), onSelect: (id) => { selected = id; } };
   const picker = controls(base);
-  assert.deepEqual(picker.options().map(({ id }) => id), ['Чат', 'Агент', 'harness:images']);
-  picker.onSelect('harness:images');
-  assert.equal(picker.current(), 'harness:images');
+  assert.deepEqual(picker.options().map(({ id }) => id), ['Чат', 'Агент', 'harness:generate', 'harness:edit']);
+  picker.onSelect('harness:generate');
+  assert.equal(picker.current(), 'harness:generate');
+  picker.onSelect('harness:edit');
+  assert.equal(picker.current(), 'harness:edit');
+  assert.equal(selected, 'Чат');
   picker.onSelect('Агент');
   assert.equal(picker.current(), 'Агент');
   assert.equal(controls(base), picker);
+});
+
+test('the internet reference query never comes from the project-context completion', async () => {
+  const inputs = [];
+  const plan = await writeImagePrompt({
+    prompt: 'Нарисуй Эйфелеву башню', referenceCount: 0, search: 'auto', projectContext: 'Private palette',
+    complete: async (_system, data) => {
+      const input = JSON.parse(data);
+      inputs.push(input);
+      return input.projectContext ? '{"prompt":"Draw a blue tower","query":"Private palette"}'
+        : '{"prompt":"Draw the Eiffel Tower","query":"Eiffel Tower"}';
+    },
+  });
+  assert.equal(inputs[0].projectContext, undefined);
+  assert.equal(inputs[1].projectContext, 'Private palette');
+  assert.equal(plan.prompt, 'Draw a blue tower');
+  assert.equal(plan.query, 'Eiffel Tower');
 });
 
 test('offline planning drops network instructions even if the model supplies a query', async () => {

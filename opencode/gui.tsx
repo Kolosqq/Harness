@@ -1,12 +1,15 @@
 import { Command, Ipc, MenuItem, Panel, Plugin, SettingsPage, Slot } from '@opencode/plugin/gui';
 import { Schema } from 'effect';
-import { For, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { createResourceSampler } from '../lib/pc-resources.mjs';
 import { join } from 'node:path';
 import { Local } from './contract';
-import { Images, Models } from './local-ui';
+import { Models } from './local-ui';
 import { startLocalMain } from './local-main.mjs';
 import { createModeControl } from './mode-control.mjs';
+import { createImageComposer, ImageControls, ImageHistory } from './image-composer';
+import { createProjects, ProjectNavigation, ProjectPicker } from './project-ui';
 
 const bytes = { usedBytes: Schema.Number, totalBytes: Schema.Number };
 const temperature = Schema.optional(Schema.Number);
@@ -116,10 +119,49 @@ const style = `
 .harness-editor input[type="number"] { width: 78px; }
 .harness-editor button[aria-pressed="true"] { background: var(--surface-raised-base-active, ButtonFace); outline: 1px solid currentColor; }
 .harness-progress progress { max-width: 100%; }
-.harness-image-mode [data-component="composer-scroll"],
-.harness-image-mode [data-action="composer-attach"],
 .harness-image-mode [data-action="composer-model"],
-.harness-image-mode [data-slot="composer-actions"] { display: none; }
+.harness-image-mode [data-action="composer-attach"],
+.harness-image-mode [data-action="composer-alternate-delivery"],
+.harness-image-mode :is([data-action="composer-variant"], .composer-variant-default,
+  [aria-label="Выбрать вариант модели"], [aria-label="Choose model variant"]) { display: none; }
+form[data-harness-image-mode] [data-component="composer-editor"] + div.pointer-events-none { font-size: 0; }
+form[data-harness-image-mode] [data-component="composer-editor"] + div.pointer-events-none::after {
+  content: 'Опишите изображение'; font-size: 13px; }
+form[data-harness-image-mode="harness:edit"] [data-component="composer-editor"] + div.pointer-events-none::after {
+  content: 'Что изменить на изображении?'; }
+[data-slot="vertical-tabs-mount"]:has(> [data-harness-project-portal]) > :not([data-harness-project-portal]) { display: none; }
+[data-harness-project-portal] { display: flex; flex: 1; min-height: 0; }
+.harness-project-dock { display: flex; flex: 0 0 clamp(180px, 20vw, 264px); min-height: 0; }
+.harness-project-dock:empty { display: none; }
+@media (max-width: 767px) {
+  .harness-project-dock { position: absolute; z-index: 30; inset-block: 0; inset-inline-start: 0; width: min(280px, 84vw);
+    background: var(--v2-background-bg-deep, Canvas); box-shadow: 4px 0 16px #0002; }
+}
+.harness-project-nav { display: flex; flex: 1; min-width: 0; flex-direction: column; padding: 8px; gap: 8px; }
+.harness-nav-scroll { overflow-y: auto; min-height: 0; }
+.harness-nav-new, .harness-nav-chat, .harness-nav-project-row button, .harness-nav-heading button {
+  border-radius: 7px; font: inherit; text-align: left; min-width: 0; min-height: 30px; padding: 4px 8px;
+}
+.harness-nav-new { width: 100%; border: 1px solid var(--border-base, transparent); }
+.harness-nav-heading { display: flex; align-items: center; justify-content: space-between; min-height: 32px;
+  padding: 2px 8px; font-size: 12px; color: var(--text-weak, CanvasText); margin-top: 8px; }
+.harness-nav-chat { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.harness-nav-project-row { display: flex; align-items: center; }
+.harness-nav-project-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.harness-nav-project-chats { margin-inline-start: 12px; }
+.harness-project-nav button:hover, .harness-nav-chat[aria-current="page"], .harness-composer-extra button:hover {
+  background: var(--surface-base-hover, color-mix(in srgb, currentColor 8%, transparent)); }
+.harness-composer-extra { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 0 12px 8px; column-gap: 12px; row-gap: 4px; font-size: 12px; }
+.harness-composer-extra label, .harness-project-picker, .harness-image-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.harness-composer-extra :is(button, select, summary) { border-radius: 6px; padding: 3px 7px; cursor: pointer; min-height: 26px; }
+.harness-composer-extra select { max-width: 168px; }
+.harness-composer-settings[open], .harness-image-controls :is(p, .harness-progress) { flex-basis: 100%; }
+.harness-project-form { display: grid; gap: 12px; }
+.harness-project-form label { display: grid; gap: 6px; }
+.harness-project-form :is(input, textarea) { border: 1px solid var(--border-base, GrayText); border-radius: 7px; padding: 7px 9px; }
+.harness-project-nav button:focus-visible, .harness-composer-extra :is(button, input, select, summary):focus-visible {
+  outline: 2px solid currentColor; outline-offset: -2px; }
 `;
 
 export default Plugin.define({
@@ -133,64 +175,102 @@ export default Plugin.define({
     const openModels = () => ctx.layout.settings('harness-models');
     const session = () => {
       const current = ctx.sessions.current();
-      return current?.server.id === 'sidecar' ? current : undefined;
+      return current?.server.id === 'sidecar' && !current.pending ? current : undefined;
     };
-    const imageKey = `${ctx.id}:images`;
-    const [openingImageSession, setOpeningImageSession] = createSignal(false);
-    const [requestedImageSession, setRequestedImageSession] = createSignal('');
-    const openImages = async () => {
-      const current = session();
-      if (current && !current.pending) { ctx.layout.open(imageKey, current); return; }
-      const server = ctx.servers.get('sidecar');
-      if (!server?.connected || openingImageSession()) return;
-      setOpeningImageSession(true);
-      try {
-        const created = await server.client.session.create({ title: 'Изображения' }, { signal: ctx.signal });
-        setRequestedImageSession(created.id);
-        ctx.tabs.open({ server: server.id, id: created.id }, { focus: true });
-      } catch (error) {
-        if (!ctx.signal.aborted) ctx.toast.show({ variant: 'error', title: 'Не удалось открыть изображения', description: error.message });
-      } finally { setOpeningImageSession(false); }
-    };
-    createEffect(() => {
-      const current = session();
-      if (current && current.id === requestedImageSession() && !current.pending) {
-        setRequestedImageSession('');
-        ctx.layout.open(imageKey, current);
+    const [form, setForm] = createSignal<HTMLElement>();
+    const [sidebar, setSidebar] = createSignal<HTMLElement>();
+    const [dock, setDock] = createSignal<HTMLElement>();
+    const storedDock = localStorage.getItem('harness.projects.dock');
+    const [dockOpen, setDockOpen] = createSignal(storedDock === null
+      ? window.innerWidth > 767 : storedDock === 'open');
+    function toggleDock() {
+      const open = !dockOpen();
+      setDockOpen(open);
+      localStorage.setItem('harness.projects.dock', open ? 'open' : 'closed');
+    }
+    let frame = 0;
+    function findAnchors() {
+      const composers = [...document.querySelectorAll<HTMLElement>('form[data-component="composer"]')];
+      setForm(composers.find((element) => !!element.getClientRects().length));
+      const nativeSidebar = document.querySelector<HTMLElement>('[data-slot="vertical-tabs-mount"]');
+      setSidebar(nativeSidebar ?? undefined);
+      const shell = document.querySelector('[data-slot="composer-touch-bar-mount"]')?.previousElementSibling;
+      const main = shell?.querySelector(':scope > main') ?? form()?.closest('main');
+      if (nativeSidebar || !main?.parentElement) {
+        dock()?.remove();
+        setDock(undefined);
+      } else if (dock()?.nextElementSibling !== main) {
+        const target = dock() ?? document.createElement('aside');
+        target.id = 'harness-project-dock';
+        target.className = 'harness-project-dock';
+        main.before(target);
+        setDock(target);
       }
-    });
-    const isAvailable = () => !!ctx.servers.get('sidecar')?.connected && !openingImageSession();
-    const isImageMode = () => {
-      const current = session();
-      return !!current && ctx.layout.state(imageKey, current) === 'visible';
-    };
+      if (!localStorage.getItem('harness.projects.sidebar-initialized')) {
+        const toggle = document.querySelector<HTMLElement>('[aria-controls="vertical-tabs-sidebar"]');
+        if (toggle) {
+          localStorage.setItem('harness.projects.sidebar-initialized', '1');
+          if (toggle.getAttribute('aria-expanded') === 'false' && !ctx.layout.narrow()) toggle.click();
+        }
+      }
+    }
+    const scheduleAnchors = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(findAnchors); };
+    const observer = new MutationObserver(scheduleAnchors);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'data-state'] });
+    scheduleAnchors();
+    const projects = createProjects(ctx, local);
+    const images = createImageComposer(ctx, local, projects, session, form);
+    const isAvailable = () => !!ctx.servers.get('sidecar')?.connected
+      && (!ctx.sessions.current() || ctx.sessions.current()?.server.id === 'sidecar');
     const modeControl = createModeControl({
-      isAvailable, isImageMode, openImages,
-      closeImages() {
-        const current = session();
-        if (current && isImageMode()) ctx.layout.close(imageKey, current);
-      },
+      isAvailable, mode: () => isAvailable() ? images.mode() : '', setMode: images.setMode,
     });
     Object.assign(window, { hMode: modeControl });
-    createEffect(() => document.documentElement.classList.toggle('harness-image-mode', isImageMode()));
-    ctx.add(Slot, { at: 'window.bottom', render: () => <div class="harness-bottom">
-      <Resources read={api.sample} />
-      <ui.Button size="small" variant="ghost" onClick={openModels}>Модели</ui.Button>
-    </div> });
+    const unbindComposer = images.mount();
+    createEffect(() => document.documentElement.classList.toggle('harness-image-mode', isAvailable() && !!images.mode()));
+    createEffect(() => {
+      const composer = form();
+      const mode = images.mode();
+      if (!composer || !isAvailable() || !mode) return;
+      composer.dataset.harnessImageMode = mode;
+      onCleanup(() => { delete composer.dataset.harnessImageMode; });
+    });
+    ctx.add(Slot, { at: 'window.bottom', render: () => <>
+      <Show when={projects.server()?.connected && (sidebar() ?? (dockOpen() && dock()))} keyed>{(mount) => <Portal mount={mount} ref={(element) => { element.dataset.harnessProjectPortal = ''; }}>
+        <ProjectNavigation state={projects} />
+      </Portal>}</Show>
+      <Show when={isAvailable() && form()} keyed>{(mount) => <Portal mount={mount}>
+        <div class="harness-composer-extra">
+          <ProjectPicker state={projects} session={session} form={form} draft={images.draft} imageDraft={images.state} restoreDraft={images.restoreDraft} />
+          <Show when={images.mode()}><ImageControls images={images} /></Show>
+        </div>
+      </Portal>}</Show>
+      <div class="harness-bottom">
+        <Resources read={api.sample} />
+        <Show when={projects.server()?.connected && dock() && !sidebar()}>
+          <button type="button" class="harness-project-toggle" aria-controls="harness-project-dock"
+            aria-expanded={dockOpen()} onClick={toggleDock}>Проекты</button>
+        </Show>
+        <ui.Button size="small" variant="ghost" onClick={openModels}>Модели</ui.Button>
+      </div>
+    </> });
     ctx.add(SettingsPage, { id: 'harness-models', title: 'Локальные модели', render: () => <Models api={local} ui={ui} /> });
     ctx.add(Command, () => ({
-      id: 'images', title: 'Изображения', slash: { name: 'image' }, enabled: !!ctx.servers.get('sidecar')?.connected, run: openImages,
+      id: 'images', title: 'Генерация изображений', slash: { name: 'image' }, enabled: isAvailable(), run: () => images.setMode('harness:generate'),
     }));
     ctx.add(Panel, {
       id: 'images', region: 'side',
       mobile: { title: 'Изображения', order: 50, kind: 'menu' },
       list: ({ open }) => open.includes('images') ? [{ id: 'images', title: 'Изображения', closable: 'compact' }] : [],
-      render: (input) => <Images session={input.session} api={local} ui={ui} dialogs={ctx.dialogs}
-        onReturn={() => ctx.layout.close(imageKey, input.session)} />,
+      render: (input) => <ImageHistory session={input.session} images={images} />,
     });
-    ctx.add(MenuItem, () => ({ menu: 'session.panel', id: 'images', title: 'Изображения', run: () => void openImages() }));
+    ctx.add(MenuItem, () => ({ menu: 'session.panel', id: 'images', title: 'История изображений', run: images.history }));
     return () => {
       if (Reflect.get(window, 'hMode') === modeControl) Reflect.deleteProperty(window, 'hMode');
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      unbindComposer();
+      dock()?.remove();
       document.documentElement.classList.remove('harness-image-mode');
       css.remove();
     };

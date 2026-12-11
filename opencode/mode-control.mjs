@@ -1,23 +1,26 @@
-const imageMode = 'harness:images';
+export const imageModes = [
+  { id: 'harness:generate', label: 'Генерация изображений' },
+  { id: 'harness:edit', label: 'Редактирование изображений' },
+];
 
-export function createModeControl({ isAvailable, isImageMode, openImages, closeImages }) {
+export function createModeControl({ isAvailable, mode, setMode }) {
   const controls = new WeakMap();
   return function modeControl(control) {
     if (!controls.has(control)) {
       controls.set(control, {
         ...control,
-        current: () => isImageMode() ? imageMode : control.current(),
+        current: () => mode() || control.current(),
         options: () => {
           const base = control.options().filter(({ id }) => id !== 'plan');
-          return isAvailable() ? [...base, { id: imageMode, label: 'Изображения' }] : base;
+          return isAvailable() ? [...base, ...imageModes] : base;
         },
         onSelect(id) {
-          if (id === imageMode) {
-            if (isAvailable()) void openImages();
+          if (imageModes.some((item) => item.id === id)) {
+            if (isAvailable()) setMode(id);
             return;
           }
           if (id === 'plan') return;
-          closeImages();
+          setMode('');
           control.onSelect(id);
         },
       });

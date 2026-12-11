@@ -31,6 +31,12 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output), (Join-Pa
     (Join-Path $stage 'lib'), (Join-Path $stage 'opencode\dist') | Out-Null
 try {
     $utf8Bom = [Text.UTF8Encoding]::new($true)
+    $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'The Windows .NET Framework compiler is required.' }
+    $icon = Join-Path $root 'assets\harness.ico'
+    $launcher = Join-Path $stage 'Harness.exe'
+    & $compiler '/nologo' '/codepage:65001' '/target:winexe' '/platform:x64' '/optimize+' "/out:$launcher" "/win32icon:$icon" (Join-Path $root 'opencode\harness-launcher.cs')
+    if ($LASTEXITCODE) { throw "Harness launcher build failed with exit code $LASTEXITCODE." }
     foreach ($script in 'start-opencode.ps1', 'launch-harness.ps1', 'update-harness.ps1') {
         [IO.File]::WriteAllText((Join-Path $stage "scripts\$script"), [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script)), $utf8Bom)
     }
@@ -39,11 +45,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $root "lib\$source") -Destination (Join-Path $stage 'lib')
     }
     Get-ChildItem -LiteralPath (Join-Path $root 'lib') -Filter 'comfyui*.mjs' -File | Copy-Item -Destination (Join-Path $stage 'lib')
-    foreach ($source in 'package.json', 'upstream.psd1', 'windows.mjs', 'windows-native.mjs', 'windows-helper.cs', 'chat-policy.mjs') {
+    foreach ($source in 'package.json', 'upstream.psd1', 'windows.mjs', 'windows-native.mjs', 'windows-helper.cs', 'chat-policy.mjs', 'project-context.mjs') {
         Copy-Item -LiteralPath (Join-Path $root "opencode\$source") -Destination (Join-Path $stage 'opencode')
     }
     Copy-Item -LiteralPath $bundle -Destination (Join-Path $stage 'opencode\dist')
-    Copy-Item -LiteralPath (Join-Path $root 'assets\harness.ico') -Destination $stage
+    Copy-Item -LiteralPath $icon -Destination $stage
     if ($GitHubRepository) {
         @{ repository = $GitHubRepository } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $stage 'Harness-OpenCode.update.json') -Encoding ASCII
     }

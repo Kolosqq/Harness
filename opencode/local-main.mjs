@@ -9,6 +9,8 @@ export async function startLocalMain(ctx, contract) {
   const plugin = process.env.HARNESS_OPENCODE_PLUGIN;
   if (!profile || !plugin) return;
   const requireNative = createRequire(join(plugin, 'package.json'));
+  const { createProjectStore, projectContextText, PROJECT_FILE_EXTENSIONS } = requireNative('./project-context.mjs');
+  const projects = createProjectStore(profile);
   const { createOllamaRuntime, OLLAMA_MODEL_CATALOG } = requireNative('../lib/ollama-runtime.mjs');
   const { createGpuGate, startInferenceGateway } = requireNative('../lib/ollama-gateway.mjs');
   const { createComfyUiAdapter } = requireNative('../lib/comfyui.mjs');
@@ -240,6 +242,21 @@ export async function startLocalMain(ctx, contract) {
 
   const provider = ctx.provide(contract, {
     state: () => ({ ...(task ? { kind: task.kind, progress: task.progress } : {}) }),
+    projects: () => projects.list(),
+    saveProject: (input) => projects.save(input),
+    assignProject: (input) => projects.assign(input),
+    removeProject: (id) => projects.remove(id),
+    removeProjectFile: (input) => projects.removeFile(input),
+    async attachProjectFile(id, caller) {
+      const owner = BrowserWindow.fromId(caller.window);
+      if (!owner) return;
+      const selected = await dialog.showOpenDialog(owner, {
+        title: 'Добавить файл в контекст проекта',
+        filters: [{ name: 'Текстовые файлы', extensions: [...PROJECT_FILE_EXTENSIONS] }],
+        properties: ['openFile'],
+      });
+      if (!selected.canceled && selected.filePaths[0]) await projects.attach(id, selected.filePaths[0]);
+    },
     async models(_input, caller) {
       const { state } = await ollama.status(caller.signal);
       const installed = state === 'managed' ? (await ollama.client.library(caller.signal)).models : [];
@@ -449,6 +466,7 @@ export async function startLocalMain(ctx, contract) {
         update({ phase: 'image-prompt' });
         const plan = await writeImagePrompt({
           prompt, referenceCount: inputs.length, search, allowCommands: Boolean(parent && inputs.length === 1),
+          projectContext: projectContextText(await projects.context(session)),
           complete: completeImagePrompt, signal,
         });
         if (parent && plan.command?.operation) {
